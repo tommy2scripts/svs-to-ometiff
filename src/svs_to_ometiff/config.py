@@ -29,6 +29,7 @@ class ConvertConfig:
     progress_logger: Optional[ProgressLogger] = None
     temp_dir: Optional[str] = None
     compressionargs: Optional[dict[str, Any]] = None
+    overwrite: bool = False
 
     def __post_init__(self) -> None:
         # Normalize "none" → None before validation
@@ -64,6 +65,7 @@ class ConvertConfig:
         return cls(**filtered)
 
     def _validate(self) -> None:
+        _validate_overwrite(self.overwrite)
         input_path = Path(self.input_svs)
         output_path = Path(self.output_ometiff)
         if _paths_refer_to_same_file(input_path, output_path):
@@ -82,6 +84,25 @@ class ConvertConfig:
             raise ValueError(
                 f"compression must be one of {', '.join(repr(c) for c in _SUPPORTED_COMPRESSION)}, got {self.compression!r}"
             )
+
+
+def _validate_overwrite(overwrite: bool) -> None:
+    # E.g. a JSON string "false" is truthy but does not authorize replacement.
+    if not isinstance(overwrite, bool):
+        raise TypeError("overwrite must be a boolean")
+
+
+def check_output_policy(path: str, *, overwrite: bool) -> None:
+    """Reject conflicts early, including dangling destination symlinks.
+
+    This check saves work. Only exclusive publication by the writer prevents
+    a race with a file created after this check.
+    """
+    _validate_overwrite(overwrite)
+    if not overwrite and os.path.lexists(path):
+        raise FileExistsError(f"Output already exists: {path}. Choose a new path or enable overwrite.")
+    if os.path.isdir(path):
+        raise IsADirectoryError(f"Output is a directory: {path}")
 
 
 def _paths_refer_to_same_file(input_path: Path, output_path: Path) -> bool:

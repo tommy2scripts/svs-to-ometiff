@@ -1,11 +1,7 @@
-"""
-OME-TIFF verification helper and CLI command.
-
-Validates that a TIFF file conforms to expected OME BigTIFF pyramidal
-structure using tifffile.
-"""
+"""Read-only integrity checks for the converter's single-image OME BigTIFF profile."""
 
 import json
+import math
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -19,59 +15,203 @@ from svs_to_ometiff.tile_reader import read_svs_metadata
 from svs_to_ometiff.qc_report import generate_qc_html
 
 
-def _extract_physical_pixel_sizes(
-    ome_xml: Optional[str],
-) -> tuple[Optional[float], Optional[float]]:
-    if not ome_xml:
-        return None, None
-    try:
-        root = ET.fromstring(ome_xml)
-    except ET.ParseError:
-        return None, None
+# Common calibrated OME microscopy units; never treat "pixel" or ASCII "um" as micrometres.
+_UM_PER_UNIT = {
+    "m": 1e6,
+    "dm": 1e5,
+    "cm": 1e4,
+    "mm": 1e3,
+    "\u00b5m": 1.0,
+    "nm": 1e-3,
+    "pm": 1e-6,
+    "fm": 1e-9,
+    "\u00c5": 1e-4,
+    "in": 25400.0,
+}
 
-    pixels = None
-    for elem in root.iter():
-        if elem.tag.endswith("Pixels"):
-            pixels = elem
-            break
+
+def _positive(value, label):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{label} must be a finite, positive number") from None
+    if not math.isfinite(number) or number <= 0:
+        raise ValueError(f"{label} must be a finite, positive number")
+    return number
+
+
+def _calibration(ome_xml, report):
+    if not ome_xml:
+        report["errors"].append("Missing OME-XML")
+        return None
+    root = ET.fromstring(ome_xml)
+    images = root.findall("{*}Image")
+    if len(images) != 1:
+        report["errors"].append("Converter profile expects exactly one OME Image")
+        return None
+    pixels = images[0].find("{*}Pixels")
     if pixels is None:
-        return None, None
-
-    def _get_float(name: str) -> Optional[float]:
-        value = pixels.attrib.get(name)
+        report["errors"].append("OME Image is missing Pixels metadata")
+        return None
+    if report["levels"]:
+        height, width = report["levels"][0][:2]
+        expected = dict(SizeX=width, SizeY=height, SizeC=3, SizeZ=1, SizeT=1)
+        if (
+            any(int(pixels.get(k, 0)) != v for k, v in expected.items())
+            or pixels.get("Type") != "uint8"
+        ):
+            report["errors"].append(
+                "OME Pixels dimensions or Type disagree with the uint8 RGB base image"
+            )
+    if ("PhysicalSizeX" in pixels.attrib) != ("PhysicalSizeY" in pixels.attrib):
+        report["errors"].append(
+            "Partial OME physical calibration: require both PhysicalSizeX and PhysicalSizeY"
+        )
+    for axis in "XY":
+        key = "PhysicalSize" + axis
+        value = pixels.get(key)
         if value is None:
-            return None
+            report["warnings"].append(
+                f"OME physical pixel size / MPP metadata {key} was not found"
+            )
+            continue
+        unit = pixels.get(key + "Unit", "\u00b5m")  # OME schema default
+        if unit not in _UM_PER_UNIT:
+            report["errors"].append(
+                f"{key} has unsupported physical unit {unit!r}; expected a calibrated OME "
+                "length unit such as nm, \u00b5m, or mm"
+            )
+            continue
         try:
-            return float(value)
-        except ValueError:
-            return None
+            um = _positive(value, key) * _UM_PER_UNIT[unit]
+            report["physical_size_" + axis.lower()] = _positive(um, key)
+        except ValueError as exc:
+            report["errors"].append(str(exc))
+    objective = root.find("{*}Instrument/{*}Objective")
+    if objective is not None and objective.get("NominalMagnification") is not None:
+        try:
+            return _positive(
+                objective.get("NominalMagnification"), "NominalMagnification"
+            )
+        except ValueError as exc:
+            report["errors"].append(str(exc))
+    return None
 
-    return _get_float("PhysicalSizeX"), _get_float("PhysicalSizeY")
 
-
-def _extract_objective_magnification(ome_xml: Optional[str]) -> Optional[float]:
-    if not ome_xml:
-        return None
+def _source_check(path, report, magnification, tolerance):
     try:
-        root = ET.fromstring(ome_xml)
-    except ET.ParseError:
-        return None
+        meta = read_svs_metadata(path)
+        if report["levels"]:
+            h, w = report["levels"][0][:2]
+            if w != meta["width"] or h != meta["height"]:
+                report["errors"].append(
+                    f"Output Level 0 dimensions {w}x{h} do not match source dimensions "
+                    f"{meta['width']}x{meta['height']}"
+                )
+        if meta.get("mpp") is not None:
+            src = _positive(meta["mpp"], "Source MPP")
+            x, y = report["physical_size_x"], report["physical_size_y"]
+            if x is None or y is None:
+                report["errors"].append(
+                    "Source has MPP, but output lacks valid physical pixel size metadata"
+                )
+            elif abs(x - src) > tolerance or abs(y - src) > tolerance:
+                report["errors"].append(
+                    f"Output MPP ({x:.6f}, {y:.6f}) differs from source MPP {src:.6f} "
+                    f"by more than tolerance {tolerance}"
+                )
+        if meta.get("magnification") is not None:
+            src = _positive(meta["magnification"], "Source magnification")
+            if magnification is None:
+                report["warnings"].append(
+                    "Source has magnification, but output is missing nominal magnification metadata"
+                )
+            elif abs(magnification - src) > 1e-2:
+                report["errors"].append(
+                    f"Output magnification {magnification}x does not match source magnification {src}x"
+                )
+    except Exception as exc:
+        report["errors"].append(f"Failed to read or compare source metadata: {exc}")
 
-    objective = None
-    for elem in root.iter():
-        if elem.tag.endswith("Objective"):
-            objective = elem
-            break
-    if objective is None:
-        return None
 
-    value = objective.attrib.get("NominalMagnification")
-    if value is None:
-        return None
+def _tile_layout(page, size):
+    """Check dense interleaved RGB tile layout before reading pixels."""
+    if not page.is_tiled or not page.tilewidth or not page.tilelength:
+        raise ValueError("is not tiled")
+    orientation = page.tags.get("Orientation")
+    if orientation is not None and int(orientation.value) != 1:
+        raise ValueError(
+            "profile requires top-left Orientation=1; refusing to infer a coordinate transform"
+        )
+    # JPEG-in-TIFF commonly stores YCbCr, which tifffile decodes to RGB.
+    rgb = int(page.photometric) == 2 or (
+        int(page.photometric) == 6 and int(page.compression) in {6, 7, 34892, 33007}
+    )
+    if (
+        not rgb
+        or page.samplesperpixel != 3
+        or int(page.planarconfig) != 1
+        or page.dtype != np.dtype("uint8")
+        or page.shape != (page.imagelength, page.imagewidth, 3)
+    ):
+        raise ValueError("expected interleaved RGB (Y, X, 3), uint8")
+    tw, th = page.tilewidth, page.tilelength
+    n = ((page.imagewidth + tw - 1) // tw) * ((page.imagelength + th - 1) // th)
+    offsets, counts = page.dataoffsets, page.databytecounts
+    if n < 1 or len(offsets) != n or len(counts) != n:
+        raise ValueError(
+            f"expected {n} tiles, found {len(offsets)} offsets and {len(counts)} byte counts"
+        )
+    for i, (offset, count) in enumerate(zip(offsets, counts)):
+        if offset < 16 or count <= 0 or offset + count > size:
+            raise ValueError(
+                f"tile {i} offset/byte count outside file bounds or missing"
+            )
+        if int(page.compression) == 1 and count != tw * th * 3:
+            raise ValueError(
+                f"tile {i} uncompressed byte count disagrees with tile dimensions"
+            )
+    return n
+
+
+def _decode_level(page, n, index, last, report):
+    """Decode all segments sequentially; never materialize a whole pyramid level."""
+    count = 0
+    low, high = 255, 0
     try:
-        return float(value)
-    except ValueError:
-        return None
+        for tile, pos, _shape in page.segments(
+            maxworkers=1, sort=False, buffersize=4 << 20
+        ):
+            if (
+                tile is None
+                or tile.shape != (1, page.tilelength, page.tilewidth, 3)
+                or tile.dtype != page.dtype
+            ):
+                raise ValueError("missing tile or unexpected decoded shape/dtype")
+            if last:
+                # Exclude storage padding from the blank/uniform-image check.
+                h = min(page.tilelength, page.imagelength - pos[2])
+                w = min(page.tilewidth, page.imagewidth - pos[3])
+                active = tile[0, :h, :w, :]
+                low = min(low, int(active.min()))
+                high = max(high, int(active.max()))
+            count += 1
+        if count != n:
+            raise ValueError(f"decoded {count} of {n} expected tiles")
+        if last and high == 0:
+            report["errors"].append(
+                "Deep check failed: the smallest pyramid level is entirely empty/black (all zeroes)"
+            )
+        elif last and low == high:
+            report["warnings"].append(
+                "Deep check warning: the smallest pyramid level has zero variance/is uniform"
+            )
+    except Exception as exc:
+        report["errors"].append(
+            f"Deep verification failed at level {index}, tile {count}: {exc}"
+        )
+    finally:
+        report["decoded_tiles_per_level"][index] = count
 
 
 def verify_ometiff(
@@ -83,181 +223,123 @@ def verify_ometiff(
     deep: bool = False,
     tolerance: float = 1e-4,
 ) -> dict:
-    """Validate OME BigTIFF structure of *path*.
+    """Verify the converter's single-image tiled RGB profile (not general OME conformance).
 
-    Checks:
-    - ``tif.is_ome`` is True
-    - ``tif.is_bigtiff`` is True
-    - ``tif.series`` exists and has at least *min_levels*
-    - Each level has RGB shape (Y, X, 3)
-    - Level 0 dtype is uint8
-
-    Args:
-        path: Path to the TIFF file.
-        min_levels: Minimum number of pyramid levels required.
-
-    Returns:
-        dict with keys ``is_ome``, ``is_bigtiff``, ``levels``, ``subifds``,
-        ``dtype``, and ``pass``.
+    Structural mode checks actual SubIFD pointers, level geometry and tile byte ranges.
+    Deep mode also decodes every tile in every level. Neither proves source pixel
+    equivalence or spatial registration. Returned physical sizes are micrometres/pixel.
     """
-    errors: list[str] = []
-    warnings: list[str] = []
-
-    with tifffile.TiffFile(path) as tif:
-        is_ome = tif.is_ome
-        is_bigtiff = tif.is_bigtiff
-
-        if not is_ome:
-            errors.append("Not an OME-TIFF (is_ome=False)")
-        if not is_bigtiff:
-            errors.append("Not a BigTIFF (is_bigtiff=False)")
-
-        # Check series and levels
-        if not tif.series:
-            errors.append("No series found in TIFF")
-            return {
-                "is_ome": is_ome,
-                "is_bigtiff": is_bigtiff,
-                "levels": [],
-                "subifds": 0,
-                "tile_width": None,
-                "tile_height": None,
-                "dtype": None,
-                "physical_size_x": None,
-                "physical_size_y": None,
-                "pass": False,
-                "errors": errors,
-                "warnings": warnings,
-            }
-
-        series = tif.series[0]
-        levels = series.levels
-        level_shapes = [lvl.shape for lvl in levels]
-
-        if len(levels) < min_levels:
-            errors.append(
-                f"Expected at least {min_levels} levels, found {len(levels)}"
+    report = dict(
+        is_ome=False,
+        is_bigtiff=False,
+        levels=[],
+        subifds=0,
+        tile_width=None,
+        tile_height=None,
+        dtype=None,
+        physical_size_x=None,
+        physical_size_y=None,
+        errors=[],
+        warnings=[],
+        verification_mode="full_tile_decode" if deep else "structure",
+        decoded_tiles_per_level=[],
+    )
+    try:
+        if not math.isfinite(tolerance) or tolerance < 0:
+            raise ValueError("MPP tolerance must be finite and nonnegative")
+        if min_levels < 1:
+            raise ValueError("min_levels must be positive")
+        # Verification is confined to this one file, never sibling/companion files.
+        with tifffile.TiffFile(path, _multifile=False) as tif:
+            report["is_ome"], report["is_bigtiff"] = (
+                bool(tif.is_ome),
+                bool(tif.is_bigtiff),
             )
-
-        # Check RGB shape for each level
-        for i, lvl in enumerate(levels):
-            if len(lvl.shape) != 3 or lvl.shape[2] != 3:
-                errors.append(
-                    f"Level {i} is not RGB (Y, X, 3), got shape {lvl.shape}"
+            if not tif.is_ome:
+                report["errors"].append("Not an OME-TIFF (is_ome=False)")
+            if not tif.is_bigtiff:
+                report["errors"].append("Not a BigTIFF (is_bigtiff=False)")
+            if len(tif.pages) != 1:
+                report["errors"].append(
+                    "Converter profile expects one top-level IFD; reduced levels must be SubIFDs"
                 )
-
-        # Check level 0 dtype
-        dtype = None
-        if levels:
-            dtype = str(levels[0].dtype)
-            if dtype != "uint8":
-                errors.append(f"Level 0 dtype is {dtype}, expected uint8")
-
-        # SubIFD info
-        subifds = len(levels) - 1 if len(levels) > 1 else 0
-        if len(levels) > 1 and subifds == 0:
-            errors.append("No SubIFD pyramid levels found")
-
-        page0 = tif.pages[0]
-        tile_width = getattr(page0, "tilewidth", None)
-        tile_height = getattr(page0, "tilelength", None)
-        if tile_width is None and "TileWidth" in page0.tags:
-            tile_width = int(page0.tags["TileWidth"].value)
-        if tile_height is None and "TileLength" in page0.tags:
-            tile_height = int(page0.tags["TileLength"].value)
-        if tile_width is None or tile_height is None:
-            errors.append("Level 0 is not tiled")
-        elif expected_tile_size is not None and (
-            tile_width != expected_tile_size or tile_height != expected_tile_size
-        ):
-            warnings.append(
-                f"Level 0 tile size is {tile_width} x {tile_height}; expected "
-                f"{expected_tile_size} x {expected_tile_size} for the default profile"
+            base = tif.pages[0]
+            size = tif.filehandle.size
+            offsets = tuple(base.subifds or ())
+            report.update(
+                subifds=len(offsets),
+                tile_width=base.tilewidth,
+                tile_height=base.tilelength,
+                dtype=str(base.dtype),
             )
-
-        physical_size_x, physical_size_y = _extract_physical_pixel_sizes(
-            tif.ome_metadata
-        )
-        if physical_size_x is None or physical_size_y is None:
-            warnings.append("OME physical pixel size / MPP metadata was not found")
-
-        # Source-aware verification checks
-        if source_path is not None:
-            try:
-                source_meta = read_svs_metadata(source_path)
-                src_w = int(source_meta["width"])
-                src_h = int(source_meta["height"])
-                src_mpp = source_meta.get("mpp")
-                src_mag = source_meta.get("magnification")
-
-                if levels:
-                    out_h, out_w = level_shapes[0][:2]
-                    if out_w != src_w or out_h != src_h:
-                        errors.append(
-                            f"Output Level 0 dimensions {out_w}x{out_h} do not match "
-                            f"source dimensions {src_w}x{src_h}"
-                        )
-
-                if src_mpp is not None:
-                    if physical_size_x is None or physical_size_y is None:
-                        errors.append(
-                            f"Source has MPP {src_mpp}, but output is missing physical pixel size metadata"
-                        )
-                    else:
-                        diff_x = abs(physical_size_x - src_mpp)
-                        diff_y = abs(physical_size_y - src_mpp)
-                        if diff_x > tolerance or diff_y > tolerance:
-                            errors.append(
-                                f"Output MPP ({physical_size_x:.6f}, {physical_size_y:.6f}) "
-                                f"differs from source MPP {src_mpp:.6f} by more than tolerance {tolerance}"
+            if (
+                len(set(offsets)) != len(offsets)
+                or base.offset in offsets
+                or any(o < 16 or o >= size for o in offsets)
+            ):
+                raise ValueError("Invalid, repeated, or out-of-bounds SubIFD offset")
+            if not tif.series:
+                raise ValueError("No series found in TIFF")
+            levels = tif.series[0].levels
+            report["levels"] = [level.shape for level in levels]
+            report["decoded_tiles_per_level"] = [0] * len(levels)
+            if len(levels) < min_levels:
+                report["errors"].append(
+                    f"Expected at least {min_levels} levels, found {len(levels)}"
+                )
+            if any(len(level.pages) != 1 or level.pages[0] is None for level in levels):
+                raise ValueError(
+                    "Expected one readable RGB image plane per pyramid level"
+                )
+            pages = [level.pages[0] for level in levels]
+            if tuple(p.offset for p in pages) != (base.offset, *offsets):
+                raise ValueError(
+                    "Reported levels do not match the base IFD's actual ordered SubIFD pointers"
+                )
+            if (
+                expected_tile_size is not None
+                and (base.tilewidth, base.tilelength) != (expected_tile_size,) * 2
+            ):
+                report["warnings"].append(
+                    f"Level 0 tile size is {base.tilewidth} x {base.tilelength}; expected "
+                    f"{expected_tile_size} x {expected_tile_size} for the default profile"
+                )
+            magnification = _calibration(tif.ome_metadata, report)
+            for i, page in enumerate(pages):
+                try:
+                    if i:
+                        prev = pages[i - 1]
+                        if (
+                            page.imagewidth > prev.imagewidth
+                            or page.imagelength > prev.imagelength
+                            or (page.imagewidth, page.imagelength)
+                            == (prev.imagewidth, prev.imagelength)
+                        ):
+                            raise ValueError("pyramid dimensions do not decrease")
+                        if not page.is_reduced:
+                            report["warnings"].append(
+                                f"Level {i} lacks the reduced-image SubfileType bit"
                             )
-
-                if src_mag is not None:
-                    out_mag = _extract_objective_magnification(tif.ome_metadata)
-                    if out_mag is None:
-                        warnings.append(
-                            f"Source has magnification {src_mag}x, but output is missing nominal magnification metadata"
+                    if i and page.subifds:
+                        raise ValueError(
+                            "nested SubIFDs are not ordered direct children of the base plane"
                         )
-                    elif abs(out_mag - src_mag) > 1e-2:
-                        errors.append(
-                            f"Output magnification {out_mag}x does not match source magnification {src_mag}x"
+                    if tuple(levels[i].shape) != tuple(page.shape):
+                        raise ValueError(
+                            "declared series dimensions disagree with TIFF image dimensions"
                         )
-            except Exception as exc:
-                errors.append(f"Failed to read or compare source metadata: {exc}")
-
-        # Deep pixel data checks
-        if deep and levels:
-            try:
-                smallest_level_data = levels[-1].asarray()
-                if np.all(smallest_level_data == 0):
-                    errors.append(
-                        "Deep check failed: The smallest pyramid level is entirely empty/black (all zeroes). "
-                        "The output image appears completely empty."
-                    )
-                elif np.std(smallest_level_data) < 1e-5:
-                    warnings.append(
-                        "Deep check warning: The smallest pyramid level has extremely low variance/is uniform. "
-                        "The image may be entirely solid or blank."
-                    )
-            except Exception as exc:
-                errors.append(f"Deep verification failed to read pixel data: {exc}")
-
-        passed = len(errors) == 0
-
-        return {
-            "is_ome": is_ome,
-            "is_bigtiff": is_bigtiff,
-            "levels": level_shapes,
-            "subifds": subifds,
-            "tile_width": tile_width,
-            "tile_height": tile_height,
-            "dtype": dtype,
-            "physical_size_x": physical_size_x,
-            "physical_size_y": physical_size_y,
-            "pass": passed,
-            "errors": errors,
-            "warnings": warnings,
-        }
+                    n = _tile_layout(page, size)
+                except Exception as exc:
+                    report["errors"].append(f"Level {i}: {exc}")
+                    continue
+                if deep:
+                    _decode_level(page, n, i, i == len(pages) - 1, report)
+            if source_path is not None:
+                _source_check(source_path, report, magnification, tolerance)
+    except Exception as exc:
+        report["errors"].append(f"Verification failed: {exc}")
+    report["pass"] = not report["errors"]
+    return report
 
 
 @click.command()
@@ -277,7 +359,7 @@ def verify_ometiff(
 @click.option(
     "--deep",
     is_flag=True,
-    help="Enable deep pixel checks on the output image.",
+    help="Stream-decode every tile on every level (full read; slower). Checks readability, not source pixel equality or image registration.",
 )
 @click.option(
     "--json",
@@ -295,7 +377,7 @@ def verify_ometiff(
     default=1e-4,
     type=float,
     show_default=True,
-    help="Float tolerance for MPP comparison.",
+    help="Absolute source-comparison tolerance in micrometres/pixel.",
 )
 @click.option(
     "--html",
@@ -313,7 +395,7 @@ def main(
     tolerance: float,
     html_report: Optional[str],
 ) -> None:
-    """Verify an OME-TIFF file's structure.
+    """Verify a single-image, tiled RGB OME BigTIFF, its SubIFDs and tile byte ranges.
 
     PATH is the path to the OME-TIFF file to verify.
 
@@ -355,8 +437,15 @@ def main(
     # Generate standalone HTML QC report if requested
     if html_report is not None:
         try:
+            target = Path(html_report)
+            if target.exists() and any(
+                target.samefile(candidate)
+                for candidate in (path, source)
+                if candidate is not None
+            ):
+                raise ValueError("HTML report must not overwrite either input image")
             report_content = generate_qc_html(path, result, source_path=source)
-            Path(html_report).write_text(report_content, encoding="utf-8")
+            target.write_text(report_content, encoding="utf-8")
         except Exception as exc:
             result["errors"].append(f"Failed to generate HTML QC report: {exc}")
             result["pass"] = False

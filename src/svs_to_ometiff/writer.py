@@ -7,6 +7,8 @@ declares the sub-resolution levels, enabling pyramid detection in readers
 that support SubIFD-linked pyramids.
 """
 
+import math
+import os
 import tempfile
 import time
 from collections.abc import Sequence
@@ -17,6 +19,7 @@ from xml.sax.saxutils import quoteattr
 import numpy as np
 import tifffile
 
+from svs_to_ometiff.config import check_output_policy
 from svs_to_ometiff.utils import ProgressLogger, _log
 
 
@@ -30,7 +33,8 @@ def build_ome_xml(
     """
     Build OME-XML metadata string for embedding in the TIFF description tag.
 
-    Uses 7-bit ASCII-compatible characters only (``um`` not ``µm``).
+    Uses ASCII XML character references to encode non-ASCII values,
+    including the OME micrometre unit (``&#181;m``).
 
     Args:
         full_width: Image width in pixels at full resolution.
@@ -48,7 +52,7 @@ def build_ome_xml(
         raise ValueError(
             f"OME image dimensions must be positive, got {full_width}x{full_height}"
         )
-    if mpp <= 0:
+    if not math.isfinite(mpp) or mpp <= 0:
         raise ValueError(f"mpp must be positive, got {mpp}")
 
     image_name_attr = quoteattr(image_name)
@@ -86,9 +90,9 @@ def build_ome_xml(
         '            SizeC="3"\n'
         '            SizeT="1"\n'
         f'            PhysicalSizeX="{mpp}"\n'
-        '            PhysicalSizeXUnit="um"\n'
+        '            PhysicalSizeXUnit="&#181;m"\n'
         f'            PhysicalSizeY="{mpp}"\n'
-        '            PhysicalSizeYUnit="um"\n'
+        '            PhysicalSizeYUnit="&#181;m"\n'
         '            Interleaved="true">\n'
         '      <Channel ID="Channel:0:0" SamplesPerPixel="3"/>\n'
         '      <TiffData IFD="0" PlaneCount="1"/>\n'
@@ -135,8 +139,10 @@ def write_pyramidal_ometiff_from_levels(
     magnification: Optional[float] = None,
     verbose: bool = True,
     progress_logger: Optional[ProgressLogger] = None,
+    overwrite: bool = False,
 ) -> None:
     """Write a pyramidal OME-TIFF from array-like levels via tile iterators."""
+    check_output_policy(output_path, overwrite=overwrite)
     if not levels:
         raise ValueError("levels must contain at least one level")
     if tile_size <= 0:
@@ -145,7 +151,7 @@ def write_pyramidal_ometiff_from_levels(
         raise ValueError(
             f"tile_size must be divisible by 16 for tiled TIFF output, got {tile_size}"
         )
-    if mpp <= 0:
+    if not math.isfinite(mpp) or mpp <= 0:
         raise ValueError(f"mpp must be positive, got {mpp}")
 
     normalized_levels = [np.asarray(level) for level in levels]
@@ -156,9 +162,13 @@ def write_pyramidal_ometiff_from_levels(
     full_h, full_w = full_img.shape[:2]
     ome_xml = build_ome_xml(full_w, full_h, mpp, image_name, magnification=magnification)
 
-    out_path = Path(output_path).resolve()
+    # Do not follow the destination leaf symlink when staging or publishing.
+    out_path = Path(output_path).absolute()
     output_dir = str(out_path.parent) or "."
     output_name = out_path.name
+    _log(verbose, progress_logger, "Writing pyramidal OME-TIFF with SubIFD linkage...")
+    _log(verbose, progress_logger, f"Levels: {[p.shape[:2] for p in normalized_levels]}")
+
     temp_handle = tempfile.NamedTemporaryFile(
         prefix=f".{output_name}.",
         suffix=".tmp",
@@ -167,9 +177,6 @@ def write_pyramidal_ometiff_from_levels(
     )
     temp_output_path = Path(temp_handle.name)
     temp_handle.close()
-
-    _log(verbose, progress_logger, "Writing pyramidal OME-TIFF with SubIFD linkage...")
-    _log(verbose, progress_logger, f"Levels: {[p.shape[:2] for p in normalized_levels]}")
 
     t0 = time.time()
     n_subifds = len(normalized_levels) - 1
@@ -210,11 +217,18 @@ def write_pyramidal_ometiff_from_levels(
                     f"  Level {level_index}: {level.shape[1]}x{level.shape[0]} written",
                 )
 
-        temp_output_path.replace(output_path)
-    except Exception:
-        if temp_output_path.exists():
-            temp_output_path.unlink()
-        raise
+        if overwrite:
+            os.replace(temp_output_path, out_path)
+        elif os.name == "nt":
+            # On Windows rename fails atomically when the destination exists.
+            os.rename(temp_output_path, out_path)
+        else:
+            # link() atomically claims a new name; never fall back to a POSIX
+            # rename (which would silently replace a competing result). Both
+            # paths are on the same filesystem because staging is a sibling.
+            os.link(temp_output_path, out_path)
+    finally:
+        temp_output_path.unlink(missing_ok=True)
 
     elapsed = time.time() - t0
     size_gb = Path(output_path).stat().st_size / 1e9
@@ -233,6 +247,7 @@ def write_pyramidal_ometiff(
     magnification: Optional[float] = None,
     verbose: bool = True,
     progress_logger: Optional[ProgressLogger] = None,
+    overwrite: bool = False,
 ) -> None:
     """
     Write a pyramidal OME-TIFF with SubIFD-linked resolution levels.
@@ -252,4 +267,5 @@ def write_pyramidal_ometiff(
         magnification=magnification,
         verbose=verbose,
         progress_logger=progress_logger,
+        overwrite=overwrite,
     )

@@ -18,6 +18,11 @@ import tifffile
 from svs_to_ometiff.utils import ProgressLogger, _log
 from svs_to_ometiff.yuyv_decoder import yuyv_to_rgb
 
+ICC_PROFILE_WARNING = (
+    "Source page 0 contains an ICC profile. It is not applied or copied to the "
+    "OME-TIFF; do not assume color-managed equivalence to the scanner rendering."
+)
+
 
 def read_svs_metadata(svs_path: str) -> dict[str, Any]:
     """
@@ -28,7 +33,7 @@ def read_svs_metadata(svs_path: str) -> dict[str, Any]:
 
     Returns:
         Metadata dict with image dimensions, source tile geometry, tile count,
-        MPP, and compression tag value.
+        MPP, compression tag value, TIFF orientation and ICC profile presence.
 
     Raises:
         ValueError: If required SVS metadata is missing or inconsistent.
@@ -36,11 +41,27 @@ def read_svs_metadata(svs_path: str) -> dict[str, Any]:
     """
     with tifffile.TiffFile(svs_path) as tif:
         page0 = tif.pages[0]
+        # Placement uses raw tile coordinates. A non-default orientation is a
+        # display transform, so silently discarding it can reflect or rotate
+        # the tissue relative to external landmarks.
+        orientation_tag = page0.tags.get(274)
+        orientation = 1  # TIFF default, top-left
+        if orientation_tag is not None:
+            if orientation_tag.count != 1 or int(orientation_tag.dtype) != 3:
+                raise ValueError("Invalid TIFF Orientation on page 0: expected one SHORT")
+            orientation = int(orientation_tag.value)
+            if orientation != 1:
+                raise ValueError(
+                    f"Unsupported TIFF Orientation={orientation} on page 0: "
+                    "only 1 (top-left) is supported; refusing to change slide geometry"
+                )
+        # Tag presence is sufficient: we do not parse or transfer this profile.
+        has_icc_profile = 34675 in page0.tags
         img_h, img_w = page0.shape[:2]
         src_tile_h = page0.tilelength
         src_tile_w = page0.tilewidth
 
-        if src_tile_h is None or src_tile_w is None:
+        if not src_tile_h or not src_tile_w:
             raise ValueError("Input SVS must be tiled; page 0 is not tiled")
 
         offsets = list(page0.dataoffsets)
@@ -82,6 +103,8 @@ def read_svs_metadata(svs_path: str) -> dict[str, Any]:
         "n_tiles_x": n_tiles_x,
         "n_tiles_y": n_tiles_y,
         "compression": compression,
+        "orientation": orientation,
+        "has_icc_profile": has_icc_profile,
         "bytecounts": bytecounts,
     }
 
@@ -116,8 +139,8 @@ def parse_mpp_from_description(description: str) -> float:
             f"Could not parse numeric MPP value from description snippet: {snippet}"
         ) from exc
 
-    if mpp <= 0:
-        raise ValueError(f"MPP must be positive, got {mpp}")
+    if not math.isfinite(mpp) or mpp <= 0:
+        raise ValueError(f"MPP must be positive and finite, got {mpp}")
     return mpp
 
 
@@ -144,7 +167,7 @@ def parse_appmag_from_description(description: str) -> Optional[float]:
     except ValueError:
         return None
 
-    return mag if mag > 0 else None
+    return mag if math.isfinite(mag) and mag > 0 else None
 
 
 def _decode_tile_payload(

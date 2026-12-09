@@ -2,16 +2,24 @@
 
 import json
 import os
+import re
+from pathlib import Path
 
 import pytest
 
 
 class TestPackageVersion:
-    """Tests that the package version matches what was set in this PR."""
+    """Tests that the source and packaging versions agree."""
 
-    def test_version_is_0_6_1(self):
+    def test_version_matches_pyproject(self):
         from svs_to_ometiff import __version__
-        assert __version__ == "0.7.0"
+
+        pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text(
+            encoding="utf-8"
+        )
+        project = pyproject.split("[project]\n", 1)[1].split("\n[", 1)[0]
+        versions = re.findall(r'^version\s*=\s*"([^"]+)"', project, re.MULTILINE)
+        assert versions == [__version__]
 
     def test_version_string_format(self):
         from svs_to_ometiff import __version__
@@ -88,11 +96,13 @@ class TestHealthCheck:
     """GET /health returns status information."""
 
     def test_health_returns_200(self, client):
+        from svs_to_ometiff import __version__
+
         resp = client.get("/health")
         assert resp.status_code == 200
         data = json.loads(resp.data)
         assert data["status"] == "ok"
-        assert data["version"] == "0.7.0"
+        assert data["version"] == __version__
         assert "active_jobs" in data
 
     def test_health_shows_no_active_jobs(self, client):

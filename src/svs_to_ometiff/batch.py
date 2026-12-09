@@ -8,6 +8,7 @@ on one file do not stop the rest.
 
 import glob
 import json
+import os
 import sys
 import tempfile
 import time
@@ -131,7 +132,7 @@ def _parse_json_dict(
     help="Skip files whose planned output already exists.",
 )
 @click.option(
-    "--force",
+    "--force", "--overwrite",
     is_flag=True,
     help="Allow overwriting existing output files.",
 )
@@ -285,7 +286,7 @@ def main(
         click.echo(f"[{i}/{len(files)}] {svs_path} -> {out_path}")
 
         try:
-            if Path(out_path).exists() and not force:
+            if os.path.lexists(out_path) and not force:
                 if skip_existing:
                     record.output_size_bytes = Path(out_path).stat().st_size
                     record.output_size_gb = record.output_size_bytes / 1e9
@@ -345,6 +346,7 @@ def main(
                 tile_size=tile_size,
                 compression=compression_arg,
                 compressionargs=compression_args,
+                overwrite=force,
                 num_levels=num_levels,
                 downsample_factor=downsample_factor,
                 edge_mode=edge_mode,

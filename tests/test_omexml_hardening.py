@@ -34,7 +34,7 @@ def test_build_ome_xml_standard_formatting() -> None:
     assert pixels_elem.get("SizeY") == "768"
     assert pixels_elem.get("PhysicalSizeX") == "0.25"
     assert pixels_elem.get("PhysicalSizeY") == "0.25"
-    assert pixels_elem.get("PhysicalSizeXUnit") == "um"
+    assert pixels_elem.get("PhysicalSizeXUnit") == pixels_elem.get("PhysicalSizeYUnit") == "\u00b5m"
     assert pixels_elem.get("Type") == "uint8"
     
     # Check image elements and Name attribute

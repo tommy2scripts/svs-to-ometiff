@@ -17,7 +17,8 @@ Activate the standard development environment and clean up previous temporary bu
 .\.venv\Scripts\Activate.ps1
 
 # Upgrade essential dev tooling
-python -m pip install --upgrade pip setuptools build twine ruff pytest
+python -m pip install --upgrade pip setuptools
+python -m pip install -e ".[dev]"
 ```
 
 ---
@@ -43,7 +44,7 @@ Run the complete suite of 250+ automated unit and integration tests. No failures
 # Run full test suite with no cache provider and specific base directory
 python -m pytest --basetemp=temp_pytest -p no:cacheprovider -v
 
-# Expected output: "270 passed in XXs"
+# Require exit code 0; review and record any skipped tests.
 ```
 
 ---
@@ -55,7 +56,7 @@ Verify all core CLI operations using a known valid test slide:
 ### 1. SVS Metadata Inspection
 ```powershell
 svs-to-ometiff-inspect test_slide.svs
-# Confirm: Compression is 33007 and Convertible is report as "yes"
+# Confirm: Compression is 33007 and Convertible is reported as "yes"
 ```
 
 ### 2. Disk Space Preflight Estimation
@@ -70,15 +71,28 @@ svs-to-ometiff test_slide.svs test_slide.ome.tiff --temp-dir local_tmp --edge-mo
 # Confirm: Conversion completes with standard progress metrics
 ```
 
-### 4. Verification & Premium HTML QC Report
+### 4. Structural, Source Metadata & Tile Decode Checks
 ```powershell
-svs-to-ometiff-verify test_slide.ome.tiff --source test_slide.svs --deep --html qc_report.html
+svs-to-ometiff-verify test_slide.ome.tiff --source test_slide.svs --min-levels 6 --deep --html qc_report.html
 # Confirm: verify command returns exit code 0, output passes all structural checks, and 'qc_report.html' is successfully written to disk.
 ```
 
 ---
 
-## 5. Standalone Web GUI Verification
+## 5. Downstream Scope
+
+- Open and zoom the output at overview and tissue detail in the intended viewer.
+  Record the reader version, slide type, and whether a transform was saved.
+- State explicitly in release notes: deep decoding confirms readability, not
+  source RGB equality; the decoder uses BT.601 full-range YUYV conversion and
+  does not apply or preserve a source ICC profile. Quantitative stain color is
+  unvalidated without a native-resolution independent reference.
+- Do not claim H&E-to-Xenium registration accuracy without independent paired
+  landmark checks. Keep restricted validation slides and crops out of the repo.
+
+---
+
+## 6. Standalone Web GUI Verification
 
 Manually launch the local web interface and verify basic interactive capabilities:
 
@@ -94,36 +108,31 @@ svs-to-ometiff-gui
 
 ---
 
-## 6. Package Compilation and Distribution Verification
+## 7. Package Compilation and Distribution Verification
 
 Verify that the project packages correctly and contains all necessary files:
 
 ```powershell
-# Clean previous build directories
-Remove-Item -Recurse -Force dist/, build/, src/*.egg-info/ -ErrorAction SilentlyContinue
-
-# Build distribution packages (wheel and sdist)
-python -m build
-
-# Run Twine description validation checks
-python -m twine check dist/*
+# Use a clean checkout and a fresh artifact directory.
+python -m build --outdir release-dist
+python -m twine check release-dist/*
 
 # Expected output: "Checking dist\...: Passed"
 ```
 
 ---
 
-## 7. Version Tagging & Git Flow
+## 8. Version Tagging & Git Flow
 
-Once all of the above steps have completed successfully:
+After all checks pass, update both `pyproject.toml` and
+`src/svs_to_ometiff/__init__.py` to the same unused version and update
+`CHANGELOG.md`. Verify the version against existing Git tags and PyPI before
+tagging the reviewed commit.
 
-1. Update the version number in `src/svs_to_ometiff/__init__.py`.
-2. Commit the version update and write a clean description in `CHANGELOG.md`.
-3. Push to `main` and tag the release:
-   ```bash
-   git add src/svs_to_ometiff/__init__.py CHANGELOG.md
-   git commit -m "Bump version to vX.Y.Z"
-   git push origin main
-   git tag -a vX.Y.Z -m "Release vX.Y.Z"
-   git push origin vX.Y.Z
-   ```
+Pushing a `v*` tag starts the CI publication path. Tag only when publication
+is authorized. Do not also dispatch the manual Release workflow for the same
+tag. The manual workflow tests and builds the exact commit resolved during
+validation; it is not a replacement for the normal Linux and Windows checks.
+If publication fails, inspect the job and check PyPI and GitHub Releases
+separately before choosing a recovery action; a failed publish must not be
+mistaken for an existing version or a successful release.

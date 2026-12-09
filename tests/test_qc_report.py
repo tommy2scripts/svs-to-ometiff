@@ -84,17 +84,14 @@ def test_generate_qc_html_basic_reporting(monkeypatch) -> None:
 
 
 def test_verify_cli_generates_html_report_file(monkeypatch, tmp_path: Path) -> None:
-    levels = [MockLevel((100, 100, 3))]
-    series = [MockSeries(levels)]
-    pages = [MockTiffPage()]
-
-    def fake_tifffile_open(path):
-        return FakeTiffFile(series=series, pages=pages)
-
-    monkeypatch.setattr(verify_cli.tifffile, "TiffFile", fake_tifffile_open)
+    import numpy as np
+    import tifffile
 
     dummy_file = tmp_path / "dummy.ome.tiff"
-    dummy_file.write_bytes(b"dummy")
+    tifffile.imwrite(
+        dummy_file, np.ones((32, 32, 3), dtype=np.uint8), ome=True, bigtiff=True,
+        tile=(16, 16), photometric="rgb",
+    )
     html_report = tmp_path / "report.html"
 
     result = CliRunner().invoke(

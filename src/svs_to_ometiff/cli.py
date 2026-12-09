@@ -13,6 +13,7 @@ from typing import Any, Optional
 import click
 
 from svs_to_ometiff import __version__
+from svs_to_ometiff.config import check_output_policy
 from svs_to_ometiff.converter import convert
 from svs_to_ometiff.preflight import (
     PreflightResult,
@@ -50,6 +51,7 @@ def _parse_json_dict(_ctx: click.Context, _param: click.Parameter,
 @click.command()
 @click.argument("input_svs", type=click.Path(exists=True))
 @click.argument("output_ometiff", type=click.Path())
+@click.option("--overwrite", "--force", is_flag=True, help="Replace an existing output only after a successful write.")
 @click.option(
     "--tile-size",
     default=1024,
@@ -137,6 +139,7 @@ def _parse_json_dict(_ctx: click.Context, _param: click.Parameter,
 def main(
     input_svs: str,
     output_ometiff: str,
+    overwrite: bool,
     tile_size: int,
     compression: str,
     compression_args: Optional[dict[str, Any]],
@@ -179,6 +182,8 @@ def main(
     _print_experimental_warning()
 
     try:
+        if not preflight_only:
+            check_output_policy(output_ometiff, overwrite=overwrite)
         if not no_preflight:
             metadata = read_svs_metadata(input_svs)
             preflight = check_preflight(
@@ -198,6 +203,7 @@ def main(
             input_svs,
             output_ometiff,
             tile_size=tile_size,
+            overwrite=overwrite,
             compression=compression,
             compressionargs=compression_args,
             num_levels=num_levels,
@@ -230,6 +236,18 @@ def _print_preflight_result(result: PreflightResult) -> None:
         f"{bytes_to_gb(result.required_output_bytes):.2f} GB; "
         f"available {bytes_to_gb(result.available_output_bytes):.2f} GB"
     )
+
+    if result.shared_filesystem is not False:
+        label = (
+            "Combined peak on shared filesystem"
+            if result.shared_filesystem
+            else "Conservative combined peak (volume identity unknown)"
+        )
+        available = min(result.available_temp_bytes, result.available_output_bytes)
+        click.echo(
+            f"{label}: {bytes_to_gb(result.required_combined_bytes):.2f} GB; "
+            f"available {bytes_to_gb(available):.2f} GB"
+        )
 
 
 if __name__ == "__main__":

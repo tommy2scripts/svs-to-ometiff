@@ -9,7 +9,7 @@ import sys
 
 import click
 
-from svs_to_ometiff.tile_reader import read_svs_metadata
+from svs_to_ometiff.tile_reader import ICC_PROFILE_WARNING, read_svs_metadata
 
 SUPPORTED_COMPRESSION = 33007
 
@@ -25,7 +25,8 @@ def inspect_svs(path: str) -> dict[str, object]:
 
     Returns:
         Dict with keys: compression, width, height, convertible,
-        src_tile_width, src_tile_height, tile_count, mpp.
+        src_tile_width, src_tile_height, tile_count, mpp, magnification,
+        orientation and has_icc_profile (source page zero).
 
     Raises:
         FileNotFoundError: If the file does not exist.
@@ -43,6 +44,8 @@ def inspect_svs(path: str) -> dict[str, object]:
         "tile_count": meta["tile_count"],
         "mpp": meta["mpp"],
         "magnification": meta.get("magnification"),
+        "orientation": meta["orientation"],
+        "has_icc_profile": meta["has_icc_profile"],
     }
 
 
@@ -61,6 +64,11 @@ def main(svs_path: str) -> None:
 
     click.echo(f"Compression: {info['compression']}")
     click.echo(f"Dimensions: {info['width']} x {info['height']}")
+    click.echo(f"TIFF orientation: {info['orientation']} (top-left)")
+    if info["has_icc_profile"]:
+        click.echo(f"Warning: {ICC_PROFILE_WARNING}", err=True)
+    else:
+        click.echo("ICC profile: none on source page 0")
     click.echo(f"Tile size: {info['src_tile_width']} x {info['src_tile_height']}")
     mpp = info["mpp"]
     click.echo(f"MPP: {mpp}")
