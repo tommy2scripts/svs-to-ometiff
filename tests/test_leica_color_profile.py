@@ -1,11 +1,10 @@
-import io
 import xml.etree.ElementTree as ET
 
+import imagecodecs
 import numpy as np
 import pytest
 import tifffile
 from click.testing import CliRunner
-from PIL import Image
 
 from svs_to_ometiff.cli import main
 from svs_to_ometiff.config import ConvertConfig
@@ -58,9 +57,9 @@ def test_length_valid_jpeg_under_33007_is_rejected_without_output(tmp_path):
     with tifffile.TiffFile(source) as t:
         location = t.pages[0].dataoffsets[0]
         n = t.pages[0].databytecounts[0]
-    jpeg = io.BytesIO()
-    Image.new("RGB", (32, 32), (80, 40, 120)).save(jpeg, format="JPEG")
-    data = jpeg.getvalue()
+    rgb = np.empty((32, 32, 3), dtype=np.uint8)
+    rgb[:] = (80, 40, 120)
+    data = imagecodecs.jpeg_encode(rgb)
     assert len(data) < n and data.startswith(bytes((255, 216)))
     with source.open("r+b") as f:
         f.seek(location)
