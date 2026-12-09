@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Distinguish published PyPI and unreleased development quickstarts.
 - Add native Windows unit tests and a built-wheel entry-point smoke job to CI.
+- Document the limits of color, alignment, and historical validation; surface
+  manual release failures instead of skipping them.
 
 ## [0.7.0] - 2026-05-15
 

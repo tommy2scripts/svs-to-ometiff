@@ -285,15 +285,27 @@ if info["convertible"]:
 
 ## Validation & Scientific Pipeline Guidelines
 
-Validation is designed to be highly structured and conservative. The utility is strictly validated for specific environments and scanner outputs. See the dedicated [Validation Matrix](file:///c:/Users/ttran/Desktop/AZ_HE_tracker/svs-to-ometiff/docs/validation_matrix.md) and [Release Checklist](file:///c:/Users/ttran/Desktop/AZ_HE_tracker/svs-to-ometiff/docs/release_checklist.md) for thorough technical details.
+See the [validation matrix](docs/validation_matrix.md) and
+[release checklist](docs/release_checklist.md) for evidence and release gates.
 
-- **Objective Bounds**: Designed specifically for Aperio AT2 and GT450 whole-slide images using TIFF raw YUYV compression `33007`.
-- **Viewer Interoperability**: Validated for dynamic pyramidal tile rendering inside QuPath and downstream H&E registration workflows within Xenium Explorer.
-- **Verification Strategy**: Run multi-level metadata and tile validation (`svs-to-ometiff-verify`). Deep checks read image tiles, but do not establish tissue registration or scanner color fidelity.
+- **Input scope:** Standalone Aperio SVS with the observed raw YUYV encoding
+  (TIFF compression tag `33007`). Inspect each file; the scanner model alone
+  does not establish compatibility.
+- **File integrity:** `svs-to-ometiff-verify --deep` decodes every output tile.
+  `--source` compares dimensions and available scale/magnification metadata;
+  neither option establishes source-pixel equality.
+- **Viewer check:** Opening and zooming a slide confirms display in that reader.
+  It does not validate H&E-to-Xenium alignment. Check the transform and
+  independent landmarks before making spatial measurements across images.
+- **Quantitative color:** The current decoder uses BT.601 full-range YUYV to
+  RGB; source ICC profiles are not applied or copied. Scanner color fidelity
+  and quantitative stain measurements are unvalidated. Confirm against an
+  independent native-resolution reference before using them for measurements.
 
-### Real-data validation cohort
+### Historical real-data validation cohort
 
-Validation performed on a Windows workstation with `svs-to-ometiff-batch`:
+Historical Windows batch. These checks do not establish that every output
+was rerun with the current full-tile verifier:
 
 - Standalone Aperio SVS, compression `33007`, `77262 x 39858` px, `20X`,
   `0.275310798315331` um/px
@@ -312,10 +324,10 @@ Validation performed on a Windows workstation with `svs-to-ometiff-batch`:
 
 - [ ] Run `svs-to-ometiff-inspect slide.svs` to confirm compression 33007
 - [ ] Run `svs-to-ometiff slide.svs slide.ome.tiff`
-- [ ] Run `svs-to-ometiff-verify slide.ome.tiff --min-levels 6`
+- [ ] Run `svs-to-ometiff-verify slide.ome.tiff --source slide.svs --min-levels 6 --deep` (adjust the minimum to the requested pyramid)
 - [ ] Open in QuPath or Bio-Formats-compatible viewer
-- [ ] Inspect visual alignment with source slide
-- [ ] Test in downstream workflow (e.g., Xenium Explorer alignment)
+- [ ] Check the source orientation and viewer rendering at overview and tissue detail
+- [ ] Record color and registration as unvalidated unless separately tested
 
 ## Troubleshooting
 
