@@ -280,6 +280,8 @@ def handle_convert_batch():
         return jsonify({"error": "A conversion is already running."}), 409
 
     body = request.get_json(force=True)
+    if body.get("color_profile", ConvertConfig.color_profile) != ConvertConfig.color_profile:
+        return jsonify({"error": "Batch only supports the legacy color profile."}), 400
     inputs = body.get("inputs", [])
     output_dir = body.get("output_dir", "").strip()
 

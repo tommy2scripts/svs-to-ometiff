@@ -87,3 +87,29 @@ def test_gui_route_accepts_explicit_profile_without_changing_default(tmp_path):
     assert _build_conversion_job({"color_profile": LEICA_COLOR_PROFILE}, **kwargs).color_profile == LEICA_COLOR_PROFILE
     with pytest.raises(ValueError, match="Unknown YUYV color profile"):
         _build_conversion_job({"color_profile": "auto"}, **kwargs)
+
+@pytest.mark.parametrize("field", ["levels", "tile_width"])
+def test_readable_but_different_settings_are_not_published(tmp_path, monkeypatch, field):
+    from svs_to_ometiff_gui import verified_output
+
+    source, output, receipt = paths(tmp_path)
+    verify = verified_output.verify_ometiff
+    def verify_different(*args, **kwargs):
+        report = verify(*args, **kwargs)
+        assert report["pass"]
+        if field == "levels":
+            report["levels"][1] = (25, 32, 3)
+        else:
+            report[field] = 32
+        return report
+    monkeypatch.setattr(verified_output, "verify_ometiff", verify_different)
+    with pytest.raises(ValueError, match="did not pass verification"):
+        convert_gui(source, output)
+    assert not output.exists() and not receipt.exists()
+def test_batch_refuses_single_slide_color_profile():
+    from svs_to_ometiff_gui.serve import app
+
+    with app.test_client() as client:
+        response = client.post("/convert/batch", json={"inputs": ["unused.svs"], "color_profile": LEICA_COLOR_PROFILE})
+    assert response.status_code == 400
+    assert "only supports the legacy" in response.get_json()["error"]

@@ -12,6 +12,7 @@ from svs_to_ometiff import __version__
 from svs_to_ometiff.config import ConvertConfig, check_output_policy
 from svs_to_ometiff.converter import _shutdown_event, convert
 from svs_to_ometiff.preflight import check_preflight
+from svs_to_ometiff.pyramid import _next_level_shape
 from svs_to_ometiff.tile_reader import read_svs_metadata
 from svs_to_ometiff.verify import verify_ometiff
 
@@ -81,8 +82,18 @@ def convert_verified(config: ConvertConfig) -> dict:
             deep=True,
         )
         _check_cancelled()
-        if not report.get("pass") or len(report.get("levels", [])) != config.num_levels:
-            raise ValueError("Staged TIFF did not pass verification: " + "; ".join(report.get("errors", [])))
+        errors = list(report.get("errors", []))
+        h, w = int(meta["height"]), int(meta["width"])
+        expected_shapes = []
+        for _ in range(config.num_levels):
+            expected_shapes.append((h, w, 3))
+            h, w = _next_level_shape(h, w, config.downsample_factor, config.edge_mode)
+        if [tuple(shape) for shape in report.get("levels", [])] != expected_shapes:
+            errors.append("Pyramid geometry differs from the requested settings.")
+        if (report.get("tile_width"), report.get("tile_height")) != (config.tile_size, config.tile_size):
+            errors.append("Output tile dimensions differ from the requested tile size.")
+        if not report.get("pass") or errors:
+            raise ValueError("Staged TIFF did not pass verification: " + "; ".join(errors))
         digest = _sha256(staged)
         size = staged.stat().st_size
         receipt_data = {
