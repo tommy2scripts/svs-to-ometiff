@@ -25,9 +25,11 @@ from svs_to_ometiff import __version__
 from svs_to_ometiff.config import ConvertConfig
 from svs_to_ometiff_gui.config import Config
 from svs_to_ometiff_gui.file_dialogs import get_dialog_strategy
+from svs_to_ometiff_gui.db import LeaseBusy, process_lease
 from svs_to_ometiff_gui.models import ConversionJob
 from svs_to_ometiff_gui.services import (
     ConversionService,
+    JobAlreadyRunning,
     find_duplicate_batch_outputs,
     format_duplicate_batch_outputs,
     resolve_path,
@@ -184,6 +186,7 @@ def _build_conversion_job(
         edge_mode=edge_mode,
         temp_dir=temp_dir,
         compressionargs=compressionargs,
+        color_profile=body.get("color_profile", ConvertConfig.color_profile),
     )
 
     return ConversionJob.from_convert_config(config)
@@ -279,6 +282,8 @@ def handle_convert_batch():
         return jsonify({"error": "A conversion is already running."}), 409
 
     body = request.get_json(force=True)
+    if body.get("color_profile", ConvertConfig.color_profile) != ConvertConfig.color_profile:
+        return jsonify({"error": "Batch only supports the legacy color profile."}), 400
     inputs = body.get("inputs", [])
     output_dir = body.get("output_dir", "").strip()
 
@@ -339,9 +344,23 @@ def handle_convert_batch():
 
 @app.route("/progress/<request_id>")
 def stream_progress(request_id: str):
-    queue = app.config["CONVERSION_SERVICE"].progress_queues.get(request_id)
+    service = app.config["CONVERSION_SERVICE"]
+    queue = service.progress_queues.get(request_id)
     if queue is None:
-        return jsonify({"error": "Invalid request_id"}), 404
+        job = service.db.get_job(request_id)
+        if job is None or job["status"] not in {"completed", "error"}:
+            return jsonify({"error": "Invalid request_id"}), 404
+        if job["status"] == "completed":
+            event = "complete"
+            record = service.db.publication(request_id)
+            data = {}
+            if record and record.get("output_sha256"):
+                data = {"output_sha256": record["output_sha256"],
+                        "verification_receipt": job["output_path"] + ".verification.json"}
+        else:
+            event, data = "error", {"error": job["error"]}
+        return Response(f"event: {event}\ndata: {json.dumps(data)}\n\n",
+                        mimetype="text/event-stream", headers={"Cache-Control": "no-cache"})
 
     def generate():
         # Replay latest event on SSE reconnect
@@ -370,7 +389,8 @@ def stream_progress(request_id: str):
                     yield f"event: error\ndata: {json.dumps(data)}\n\n"
                     break
         finally:
-            app.config["CONVERSION_SERVICE"].cleanup_job(request_id)
+            if request_id not in service.active_jobs:
+                service.cleanup_job(request_id)
 
     return Response(
         generate(),
@@ -432,6 +452,11 @@ def handle_open_folder():
 # Request timing middleware
 # ---------------------------------------------------------------------------
 
+@app.errorhandler(JobAlreadyRunning)
+def _reject_duplicate_job(_error):
+    return jsonify({"error": "A conversion is already running."}), 409
+
+
 @app.before_request
 def _start_timer():
     request._start_time = time.time()
@@ -478,11 +503,17 @@ def main():
 
         signal.signal(signal.SIGINT, _sigint_handler)
 
-    url = f"http://{_config.HOST}:{_config.PORT}"
-    logger.info("Opening browser at %s", url)
-    webbrowser.open(url)
-    logger.info("Server running on %s  (Ctrl+C to quit)", url)
-    app.run(host=_config.HOST, port=_config.PORT, debug=False, use_reloader=False)
+    service = app.config["CONVERSION_SERVICE"]
+    try:
+        with process_lease(service.db.db_path, "server"):
+            service.recover_interrupted()
+            url = f"http://{_config.HOST}:{_config.PORT}"
+            logger.info("Opening browser at %s", url)
+            webbrowser.open(url)
+            logger.info("Server running on %s  (Ctrl+C to quit)", url)
+            app.run(host=_config.HOST, port=_config.PORT, debug=False, use_reloader=False)
+    except LeaseBusy as exc:
+        raise SystemExit("Another app or conversion worker still owns this job history. Close it or wait, then restart.") from exc
 
 
 if __name__ == "__main__":

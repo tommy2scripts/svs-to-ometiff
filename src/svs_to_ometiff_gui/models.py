@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
+from svs_to_ometiff.yuyv_decoder import LEGACY_COLOR_PROFILE
+
 if TYPE_CHECKING:
     from svs_to_ometiff.config import ConvertConfig
 
@@ -28,6 +30,8 @@ class ConversionJob:
     request_id: str = ""
     compressionargs: Optional[dict[str, Any]] = None
 
+    color_profile: str = LEGACY_COLOR_PROFILE
+
     def to_convert_config(self) -> "ConvertConfig":
         """Return the authoritative core conversion configuration for this job."""
         from svs_to_ometiff.config import ConvertConfig
@@ -42,6 +46,7 @@ class ConversionJob:
             edge_mode=self.edge_mode,
             temp_dir=self.temp_dir,
             compressionargs=self.compressionargs,
+            color_profile=self.color_profile,
         )
 
     @classmethod
@@ -64,6 +69,7 @@ class ConversionJob:
             temp_dir=config.temp_dir,
             request_id=request_id,
             compressionargs=config.compressionargs,
+            color_profile=config.color_profile,
         )
 
     def to_converter_kwargs(self) -> dict:

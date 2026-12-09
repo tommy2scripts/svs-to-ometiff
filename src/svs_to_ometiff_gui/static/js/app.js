@@ -232,6 +232,7 @@
       if (!inp) return;
       payload = {
         input_path: inp,
+        color_profile: $("colorProfile").value,
         output_path: outputPath.value.trim() || undefined,
       };
     } else {
@@ -274,7 +275,11 @@
 
     fetch(url, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) })
       .then(r => { if (!r.ok) return r.json().then(d => { throw new Error(d.error || 'Request failed'); }); return r.json(); })
-      .then(data => { currentRequestId = data.request_id; listenProgress(data.request_id); })
+      .then(data => {
+        currentRequestId = data.request_id;
+        try { if (mode === 'single') localStorage.setItem('svs-active-single', data.request_id); } catch(_) {}
+        listenProgress(data.request_id);
+      })
       .catch(err => {
         progressContent.classList.add('hidden'); idlePlaceholder.classList.remove('hidden');
         batchQueue.classList.add('hidden');
@@ -282,6 +287,12 @@
         convertBtn.textContent = 'Convert'; convertBtn.disabled = false;
       });
   });
+
+  function forgetSingle(rid) {
+    try {
+      if (localStorage.getItem('svs-active-single') === rid) localStorage.removeItem('svs-active-single');
+    } catch(_) {}
+  }
 
   function listenProgress(rid) {
     const es = new EventSource('/progress/' + encodeURIComponent(rid));
@@ -318,8 +329,12 @@
       try {
         const d = JSON.parse(e.data || '{}');
         cleanupWarning = d.cleanup_warning || null;
+        if (d.verification_receipt) {
+          addLog('Verified TIFF SHA-256: ' + d.output_sha256);
+          addLog('Verification receipt: ' + d.verification_receipt);
+        }
       } catch(_) {}
-      es.close(); setProgress(100);
+      forgetSingle(rid); es.close(); setProgress(100);
       progressContent.classList.add('hidden'); idlePlaceholder.classList.add('hidden');
       if (cleanupWarning) {
         const completionText = completionBox.querySelector('span');
@@ -332,6 +347,11 @@
       currentRequestId = null;
     });
     es.addEventListener('error', e => {
+      if (!e.data && es.readyState === EventSource.CONNECTING) {
+        progressMsg.textContent = 'Waiting for the app to reconnect…';
+        return;
+      }
+      forgetSingle(rid);
       let msg = 'Connection lost or conversion failed';
       try { const d = JSON.parse(e.data); msg = d.error || msg; } catch(_) {}
       es.close();
@@ -352,6 +372,19 @@
     let dir = out.substring(0, out.lastIndexOf('/')); if (!dir) dir = '.';
     fetch('/open_folder', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path:dir}) }).catch(()=>{});
   });
+
+  // Read the last single-slide job again after the local server restarts.
+  try {
+    const pending = localStorage.getItem('svs-active-single');
+    if (pending) {
+      currentRequestId = pending;
+      convertBtn.disabled = true;
+      convertBtn.textContent = 'Checking previous conversion…';
+      idlePlaceholder.classList.add('hidden');
+      progressContent.classList.remove('hidden');
+      listenProgress(pending);
+    }
+  } catch(_) {}
 
   // Enter key
   inputPath.addEventListener('keydown', e => { if (e.key === 'Enter' && !convertBtn.disabled) convertBtn.click(); });

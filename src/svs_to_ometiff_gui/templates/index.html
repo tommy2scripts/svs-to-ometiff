@@ -92,6 +92,12 @@
         </div>
         <div class="row">
           <div class="form-group">
+            <label for="colorProfile">Single-slide color profile</label>
+            <select id="colorProfile">
+              <option value="legacy-full-range" selected>Legacy full range (default)</option>
+              <option value="leica-12.4.7-yuyv">Leica 12.4.7 YUYV (verified sources only)</option>
+            </select>
+            <small>Research use only. Batch retains the legacy profile; neither option establishes clinical color fidelity.</small>
             <label for="numLevels">Pyramid Levels</label>
             <select id="numLevels"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6" selected>6</option><option value="7">7</option><option value="8">8</option></select>
           </div>
