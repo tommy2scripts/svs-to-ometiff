@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] - Conversion integrity
+
+### Fixed
+- Single-file and batch routes refuse to overwrite an existing destination
+  unless explicitly requested. The final file is published without a race
+  between checking and claiming its destination.
+- Emit the OME 2016-06 micrometre unit for physical pixel sizes.
+- Reject non-top-left storage orientation instead of silently changing slide
+  geometry. Report when a source ICC profile is present and not applied.
+- Verify actual pyramid SubIFDs and stream tiles across every level in deep
+  mode, including the full-resolution image.
+- Budget concurrent scratch and staged TIFF storage together when they use the
+  same filesystem, or when separate volume identity cannot be established.
+
+### Changed
+- Distinguish published PyPI and unreleased development quickstarts.
+- Add native Windows unit tests and a built-wheel entry-point smoke job to CI.
+
 ## [0.7.0] - 2026-05-15
 
 ### Added

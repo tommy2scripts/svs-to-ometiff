@@ -36,6 +36,7 @@ def test_preflight_only_does_not_convert_or_create_output(monkeypatch, tmp_path:
             safety_factor=1.2,
             pass_=True,
             errors=[],
+            shared_filesystem=True,
         )
 
     monkeypatch.setattr(single_cli, "convert", fake_convert)
@@ -52,6 +53,7 @@ def test_preflight_only_does_not_convert_or_create_output(monkeypatch, tmp_path:
 
     assert result.exit_code == 0
     assert "Preflight: PASS" in result.output
+    assert "Combined peak on shared filesystem:" in result.output
     assert calls == []
     assert not output.exists()
 

@@ -7,15 +7,16 @@ tiles, decode YUYV to RGB, build a pyramid, and write pyramidal OME-TIFF.
 
 import tempfile
 import threading
+import warnings
 from pathlib import Path
 from typing import Any, Optional, Union
 
 import numpy as np
 
-from svs_to_ometiff.config import ConvertConfig
+from svs_to_ometiff.config import ConvertConfig, check_output_policy
 from svs_to_ometiff.pyramid import build_pyramid_memmaps
 from svs_to_ometiff.pyramid import cleanup_pyramid_memmaps as _cleanup_pyramid_memmaps
-from svs_to_ometiff.tile_reader import iter_svs_rgb_tiles, read_svs_metadata
+from svs_to_ometiff.tile_reader import ICC_PROFILE_WARNING, iter_svs_rgb_tiles, read_svs_metadata
 from svs_to_ometiff.utils import _log
 from svs_to_ometiff.writer import (
     write_pyramidal_ometiff_from_levels as write_pyramidal_ometiff,
@@ -42,6 +43,7 @@ _LEGACY_CONFIG_DEFAULTS: dict[str, object] = {
     "progress_logger": None,
     "temp_dir": None,
     "compressionargs": None,
+    "overwrite": False,
 }
 
 
@@ -114,6 +116,8 @@ def _coerce_convert_config(
 
 
 def _raise_write_error_with_context(exc: Exception, compression: Optional[str]) -> None:
+    if isinstance(exc, FileExistsError):
+        raise exc
     message = str(exc)
     message_lower = message.lower()
 
@@ -227,11 +231,14 @@ def convert(
         legacy_kwargs,
     )
 
+    check_output_policy(config.output_ometiff, overwrite=config.overwrite)
     image_name = config.image_name
     if image_name is None:
         image_name = Path(config.input_svs).stem
 
     metadata = read_svs_metadata(config.input_svs)
+    if metadata.get("has_icc_profile"):
+        warnings.warn(ICC_PROFILE_WARNING, UserWarning, stacklevel=2)
     if metadata["compression"] != 33007:
         raise ValueError(
             "svs-to-ometiff only supports Aperio compression 33007; "
@@ -329,6 +336,7 @@ def convert(
                 tile_size=config.tile_size,
                 compression=config.compression,
                 compressionargs=config.compressionargs,
+                overwrite=config.overwrite,
                 image_name=image_name,
                 magnification=magnification,
                 verbose=config.verbose,

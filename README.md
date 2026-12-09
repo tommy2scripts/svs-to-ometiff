@@ -14,13 +14,32 @@ converter, inspection and verification helpers, and a local Flask GUI.
 
 ## Quick start
 
-Use this workflow for most slides:
+### Published PyPI release (0.4.1)
+
+These commands use the features available in the published build. Use a new
+output path. The 0.4.1 verifier performs structural checks; the development
+branch adds stronger metadata and tile checks.
 
 ```bash
-pip install svs-to-ometiff
+python -m pip install svs-to-ometiff==0.4.1
+svs-to-ometiff-inspect slide.svs
+svs-to-ometiff slide.svs slide.ome.tiff --num-levels 6 --compression zlib
+svs-to-ometiff-verify slide.ome.tiff --min-levels 6
+```
+
+### Development checkout (unreleased 0.7.0)
+
+For batch conversion, disk preflight, or GUI use, install the intended checkout.
+Pin the exact revision in reproducible workflows. The commands below use
+features of that checkout and may not run against the PyPI release above.
+
+```bash
+git clone https://github.com/tommy2scripts/svs-to-ometiff.git
+cd svs-to-ometiff
+python -m pip install .
 svs-to-ometiff-inspect slide.svs
 svs-to-ometiff slide.svs slide.ome.tiff --temp-dir local_tmp
-svs-to-ometiff-verify slide.ome.tiff --min-levels 6
+svs-to-ometiff-verify slide.ome.tiff --source slide.svs --min-levels 6 --deep
 ```
 
 For a folder of slides:
@@ -37,6 +56,8 @@ svs-to-ometiff-batch "C:\path\to\slides" `
   --output-dir "C:\path\to\converted" `
   --temp-dir "C:\svs_to_ometiff_tmp"
 ```
+
+The default write mode refuses to replace existing files. On POSIX filesystems without hard-link support, use a supported output volume; the converter will not fall back to an unsafe replacement.
 
 Before running a large batch:
 
@@ -59,6 +80,10 @@ Supported:
 
 - Aperio SVS files with TIFF compression code `33007`
 - Raw YUYV YCbCr 4:2:2 tile payloads observed in Aperio AT2/GT450 exports
+- Standard top-left TIFF storage orientation (tag 1, or absent). Other
+  orientations are rejected rather than silently reinterpreted.
+- Source ICC profiles are not applied or copied. Verify color separately
+  when the source includes a profile.
 - RGB output as pyramidal OME BigTIFF
 
 Not supported:
@@ -73,10 +98,10 @@ scope.
 
 ## Install
 
-From PyPI:
+From PyPI (published 0.4.1):
 
 ```bash
-pip install svs-to-ometiff
+python -m pip install svs-to-ometiff==0.4.1
 ```
 
 From source:
@@ -264,7 +289,7 @@ Validation is designed to be highly structured and conservative. The utility is 
 
 - **Objective Bounds**: Designed specifically for Aperio AT2 and GT450 whole-slide images using TIFF raw YUYV compression `33007`.
 - **Viewer Interoperability**: Validated for dynamic pyramidal tile rendering inside QuPath and downstream H&E registration workflows within Xenium Explorer.
-- **Verification Strategy**: Employs mandatory multi-level metadata validation (`svs-to-ometiff-verify`) with optional deep pixel variance profiling to prevent blank or truncated outputs from polluting analysis pipelines.
+- **Verification Strategy**: Run multi-level metadata and tile validation (`svs-to-ometiff-verify`). Deep checks read image tiles, but do not establish tissue registration or scanner color fidelity.
 
 ### Real-data validation cohort
 
@@ -394,12 +419,12 @@ python -m twine check dist/*
 
 ### Hardening & Production-Grade Capabilities
 
-The library has been robustly hardened with production-grade safety mechanisms:
+The development checkout includes these conversion safeguards:
 
-- **Overwrite Protections**: No-overwrite default for batch paths, offering `--skip-existing` and `--force` controls to safeguard validated outputs.
+- **Overwrite Protections**: Single-file and batch conversion default to a new destination. Use `--overwrite` (single-file) or `--force` (batch) only when you intend to replace it. Batch supports `--skip-existing`.
 - **Disk Space Preflight**: Automatic run-time free-space estimations on local SSD and temp folder paths prior to launching conversions, preventing mid-process out-of-disk aborts.
 - **Durable manifest logging**: Batch runs generate machine-readable JSON manifests recording preflight outcomes, source dimensions, verification metrics, and final execution statuses.
-- **Full CLI Verification Pipeline**: Structured CLI tools comparing pixel dimensions, objective magnification, and scale parameters (MPP) against the source SVS, including `--deep` pixel variance audits to detect empty or corrupted images.
+- **Full CLI Verification Pipeline**: Structured CLI tools comparing pixel dimensions, objective magnification, and scale parameters (MPP) against the source SVS, including `--deep` tile decoding to detect unreadable pixels in the pyramid.
 - **Premium HTML QC Reporting**: Automatic standalone dark-themed HTML report generation featuring detailed parameter audits, base64 pyramid level thumbnails, and embedded non-diagnostic research disclaimers.
 
 Project layout:

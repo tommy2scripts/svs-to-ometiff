@@ -47,7 +47,7 @@ The library was hardened and validated against a real-world scientific slide coh
   * **File Size Profile**: Output OME-TIFFs ranged from **1.0 GB to 8.1 GB** utilizing default `zlib` compression.
   * **Conversion Latency**: Average runtime of ~196 seconds per 3-gigapixel slide on local SSD workstations.
   * **Verification**: All 21 outputs passed `svs-to-ometiff-verify` checks:
-    * Standard OME Metadata compliance: **Pass**
+    * OME metadata was recognized by the legacy verifier. This was not an independent schema audit.
     * TiffFile BigTIFF descriptor: **Pass**
     * Multi-level pyramid structure (6 levels, 5 SubIFDs): **Pass**
     * Physical resolution tag mapping correctness: **Pass**
@@ -59,7 +59,7 @@ The library was hardened and validated against a real-world scientific slide coh
 | Reader / Viewer | Version Tested | Integration Flow | Support Level | Technical Recommendations |
 | :--- | :--- | :--- | :--- | :--- |
 | **QuPath** | v0.4.x - v0.5.x | Drag-and-drop or Project URI | **Excellent** | Detected natively as a multi-resolution pyramid; loads tiles dynamically on demand. |
-| **Xenium Explorer** | v1.3.x - v2.0+ | H&E Post-Xenium alignment | **Fully Compatible** | Use `--edge-mode crop` to strip empty pad edges and prevent alignment issues. |
+| **Xenium Explorer** | v1.3.x - v2.0+ | H&E Post-Xenium alignment | **Workflow target; verify locally** | `--edge-mode crop` avoids padding lower-resolution levels. Verify import, orientation and alignment for the exact slide and application version. |
 | **Fiji (ImageJ)** | v1.54+ | Bio-Formats Plugin | **Compatible** | Ensure the latest Bio-Formats plugin is active for SubIFD OME compliance. |
 | **Bio-Formats CLI** | v7.0+ | `showinf` / `bfconvert` | **Compatible** | Parsed successfully as a structured BigTIFF pyramid with valid physical scale metrics. |
 

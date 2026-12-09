@@ -28,6 +28,13 @@ class PreflightResult:
     safety_factor: float
     pass_: bool
     errors: list[str]
+    # None means volume identity was unavailable; use the combined budget.
+    shared_filesystem: bool | None = None
+
+    @property
+    def required_combined_bytes(self) -> int:
+        """Peak estimate when memmaps coexist with the staged TIFF on one volume."""
+        return self.required_temp_bytes + self.required_output_bytes
 
 
 DiskUsageFn = Callable[[str], tuple[int, int, int]]
@@ -70,8 +77,21 @@ def bytes_to_gb(value: int) -> float:
     return value / 1e9
 
 
-def _format_gb(value: int) -> str:
-    return f"{bytes_to_gb(value):.1f} GB"
+def _format_space(value: int) -> str:
+    return f"{bytes_to_gb(value):.2f} GB ({value:,} bytes)"
+
+
+def _filesystem_id(directory: Path) -> int | None:
+    """Volume ID for an existing directory (follows links and junctions).
+
+    On Windows st_dev is the volume serial number, not the drive letter;
+    on POSIX it is the device number. An unavailable/zero ID cannot establish
+    that a pair of directories has independent capacity.
+    """
+    try:
+        return directory.stat().st_dev or None
+    except OSError:
+        return None
 
 
 def check_preflight(
@@ -93,7 +113,8 @@ def check_preflight(
         raise ValueError(f"safety_factor must be positive, got {safety_factor}")
 
     output = Path(output_path)
-    output_parent = output.parent if output.parent.name else Path.cwd()
+    # Path.parent is "." for a bare filename, and preserves filesystem roots.
+    output_parent = output.parent
     temp = Path(temp_dir)
     output_parent.mkdir(parents=True, exist_ok=True)
     temp.mkdir(parents=True, exist_ok=True)
@@ -110,20 +131,44 @@ def check_preflight(
     available_temp = int(disk_usage(str(temp))[2])
     available_output = int(disk_usage(str(output_parent))[2])
 
+    temp_id = _filesystem_id(temp)
+    output_id = _filesystem_id(output_parent)
+    shared_filesystem = (
+        None if temp_id is None or output_id is None else temp_id == output_id
+    )
+
     errors: list[str] = []
     if available_temp < required_temp:
         errors.append(
             "Insufficient temp space. "
-            f"Required ~{_format_gb(required_temp)}, "
-            f"available {_format_gb(available_temp)}. "
+            f"Required ~{_format_space(required_temp)}, "
+            f"available {_format_space(available_temp)}. "
             "Use --temp-dir on a larger local SSD."
         )
     if available_output < required_output:
         errors.append(
             "Insufficient output space. "
-            f"Required ~{_format_gb(required_output)}, "
-            f"available {_format_gb(available_output)}. "
+            f"Required ~{_format_space(required_output)}, "
+            f"available {_format_space(available_output)}. "
             "Choose an output directory on a larger drive."
+        )
+
+    # All memmaps remain live until after the staged output is published by
+    # rename. Do not count the staged and final name twice, or credit an old
+    # output being replaced: its bytes are not free while staging.
+    combined = required_temp + required_output
+    available_shared = min(available_temp, available_output)
+    if not errors and shared_filesystem is not False and available_shared < combined:
+        why = (
+            "Temp and output share a filesystem."
+            if shared_filesystem
+            else "Could not establish that temp and output use separate filesystems."
+        )
+        errors.append(
+            f"Insufficient combined temp and output space. {why} "
+            f"Concurrent scratch and staged TIFF require ~{_format_space(combined)}; "
+            f"available {_format_space(available_shared)}. "
+            "Free space or place --temp-dir on a different volume."
         )
 
     result = PreflightResult(
@@ -138,6 +183,7 @@ def check_preflight(
         safety_factor=safety_factor,
         pass_=not errors,
         errors=errors,
+        shared_filesystem=shared_filesystem,
     )
     if errors:
         raise PreflightError("\n".join(errors))

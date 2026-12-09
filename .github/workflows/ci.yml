@@ -30,6 +30,37 @@ jobs:
       - name: Test with pytest
         run: python -m pytest tests/ -v
 
+  windows-smoke:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Test and build on Windows
+        run: |
+          python -m pip install -e ".[dev]"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest -m "not slow"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m build --wheel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Smoke-test entry points from the installed wheel
+        run: |
+          python -m venv .wheel-smoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wheel = (Get-ChildItem dist -Filter *.whl | Select-Object -First 1).FullName
+          .\.wheel-smoke\Scripts\python.exe -m pip install $wheel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($tool in 'svs-to-ometiff', 'svs-to-ometiff-inspect', 'svs-to-ometiff-verify', 'svs-to-ometiff-batch') {
+            & ".\.wheel-smoke\Scripts\$tool.exe" --help
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          .\.wheel-smoke\Scripts\python.exe -c "from svs_to_ometiff_gui import serve; assert callable(serve.main)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   build:
     needs: test
     runs-on: ubuntu-latest
@@ -52,7 +83,7 @@ jobs:
           path: dist/
 
   release:
-    needs: build
+    needs: [build, windows-smoke]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
