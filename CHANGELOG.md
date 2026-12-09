@@ -5,7 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - Conversion integrity
+## [0.7.1] - Pending release
+
+### Added
+- Offline OME 2016-06 schema and end-to-end synthetic slide acceptance tests.
+- De-identified Drylab slide validation case study and evidence figures.
 
 ### Fixed
 - Single-file and batch routes refuse to overwrite an existing destination

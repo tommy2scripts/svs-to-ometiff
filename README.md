@@ -286,7 +286,9 @@ if info["convertible"]:
 ## Validation & Scientific Pipeline Guidelines
 
 See the [validation matrix](docs/validation_matrix.md) and
-[release checklist](docs/release_checklist.md) for evidence and release gates.
+[release checklist](docs/release_checklist.md) for evidence and release gates. See the
+[Drylab slide case study](docs/drylab-slide-validation.md) for reported
+reader checks, tile integrity counts, and the unresolved color question.
 
 - **Input scope:** Standalone Aperio SVS with the observed raw YUYV encoding
   (TIFF compression tag `33007`). Inspect each file; the scanner model alone

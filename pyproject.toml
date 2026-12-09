@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "svs-to-ometiff"
-version = "0.7.0"
+version = "0.7.1"
 description = "Convert Aperio SVS whole-slide images to OME-TIFF, with CLI and Flask GUI."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -42,6 +42,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0",
+    "ome-types[lxml]==0.6.1",
     "pytest-cov>=4.0",
     "ruff==0.15.13",
     "build>=1.0",
