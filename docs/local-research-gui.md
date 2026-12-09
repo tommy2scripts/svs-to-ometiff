@@ -20,30 +20,38 @@ workflow. Tile verification does not itself establish RGB equality to an
 external scanner, registration to Xenium, or clinical suitability. Use the
 private Leica reference digests to assess the tested scanner/slide.
 
-## Interrupted conversions (release gate)
+## Interrupted local conversions
 
-Verification and publication are not yet a crash-atomic transaction. A forced
-process exit after receipt publication but before TIFF publication can leave a
-receipt without a TIFF; a process exit after both publications but before the
-completion event can leave a verified pair recorded as an error in job history.
-A forced exit can also leave a staging directory. Do not treat job status or a
-receipt alone as proof of success. Do not overwrite or automatically delete
-existing output files to retry an interrupted job.
+Relaunch the local GUI from the same working directory so it can open the same
+`jobs.sqlite3`. It reconciles interrupted single-slide jobs before serving the
+browser. A second launch sharing that job database is refused while the app
+or a previous single-slide worker is still active. Wait for it to finish and
+launch again. The last single-slide job can reconnect from the same browser
+and URL; interrupted jobs are not automatically resumed.
 
-Before marking this PR ready, test restart/reconciliation from an installed
-Windows wheel using synthetic slides and a fresh job database:
+- Without a verified published pair, the job is reported as interrupted.
+  Recovery removes a staging directory only when its recorded identity
+  matches, and removes a receipt without a TIFF only when its identity and
+  digest match the publication record.
+- A published pair is recovered as complete only after verifying its job ID,
+  name, file identities, size and full SHA-256. Reopening may therefore take
+  time for large slides. Unknown or mismatched files are left alone; retry
+  with a new destination rather than overwriting them.
+- If a conversion worker dies but the app stays open, the job is reconciled
+  and another conversion can start on a fresh worker.
 
-- Interrupt during conversion, deep verification and hashing: no final pair
-  may be reported as successful; retry must remain possible.
-- Interrupt between receipt and TIFF publication: reconcile the orphan receipt
-  only with positive evidence of ownership; preserve unrelated files.
-- Interrupt after publication but before the completion event: only reconcile
-  as completed after checking job ownership, output name, size and SHA-256.
-- Interrupt a worker without terminating the server: the job must leave the
-  active state, report an error or verified completion, and allow another job.
-- Test both output and receipt collisions, cancellation, repeated restart,
-  mismatching checksums and concurrent/duplicate launch. Never clobber files.
+This is process-interruption recovery on a local filesystem, not a guarantee
+against power loss, faulty storage, lost job history, or network mounts.
+Staging from older builds or interrupted before its identity is recorded
+is not automatically removed. A manually specified scratch folder may retain
+temporary converter files; the app does not scan or delete it. Batch does not
+gain verified publication or restart recovery.
 
-These are outstanding acceptance criteria, not recorded passing results. Keep
-the PR in draft until recovery is implemented and the packaged Windows tests
-pass. Do not upload private reference slides or deploy the GUI.
+Windows wheel verification uses a synthetic compression-33007 slide and fresh
+job histories. `tests/windows_installed_recovery.py SYNTHETIC.svs` is an
+opt-in process-level check run with Python from a separate environment where
+the wheel is installed. It tests forced exits at conversion, tile checking,
+hashing and both publication boundaries, plus corrupted output, retry, repeated
+restart, concurrent jobs and duplicate launch. The unit suite separately
+covers cooperative cancellation, output/receipt collisions and preservation
+of a replacement receipt.

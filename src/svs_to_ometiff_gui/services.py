@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import Manager
 from pathlib import Path
 from queue import Empty, Queue
@@ -24,7 +25,7 @@ from svs_to_ometiff.converter import convert
 from svs_to_ometiff.inspect import inspect_svs
 
 from svs_to_ometiff_gui.config import Config
-from svs_to_ometiff_gui.db import JobDB
+from svs_to_ometiff_gui.db import JobDB, LeaseBusy, process_lease
 from svs_to_ometiff_gui.models import ConversionJob
 
 # ---------------------------------------------------------------------------
@@ -149,7 +150,7 @@ def _install_worker_signal_handlers() -> None:
             pass
 
 
-def _run_single_conversion_worker(request_id: str, kwargs: dict, m_queue):
+def _run_single_conversion_worker(request_id: str, kwargs: dict, m_queue, db_path=None):
     """Run conversion in an isolated process."""
     _install_worker_signal_handlers()
 
@@ -161,13 +162,23 @@ def _run_single_conversion_worker(request_id: str, kwargs: dict, m_queue):
             event["percent"] = min(float(event["percent"]), 96.0)
         m_queue.put((request_id, "progress", event))
 
+    from contextlib import nullcontext
+
     from svs_to_ometiff.config import ConvertConfig
     from svs_to_ometiff_gui.verified_output import convert_verified
 
     try:
         options = {**kwargs, "progress_logger": progress_callback}
         options["input_svs"] = options.pop("config_or_input_svs")
-        result = convert_verified(ConvertConfig(**options))
+        with process_lease(db_path, "worker") if db_path else nullcontext():
+            db = JobDB(db_path) if db_path else None
+            if db is not None:
+                row = db.get_job(request_id)
+                if row is None or row["status"] not in {"pending", "running"}:
+                    return
+                result = convert_verified(ConvertConfig(**options), db=db, job_id=request_id)
+            else:
+                result = convert_verified(ConvertConfig(**options))
         complete_data = {
             "output_sha256": result["output_sha256"],
             "verification_receipt": result["verification_receipt"],
@@ -268,12 +279,16 @@ def _run_batch_conversion_worker(request_id: str, inputs: list[str], output_dir:
 # Service Class
 # ---------------------------------------------------------------------------
 
+class JobAlreadyRunning(RuntimeError):
+    pass
+
+
 class ConversionService:
     """Manages conversion jobs, progress queues, and SQLite state."""
 
-    def __init__(self):
+    def __init__(self, db_path: str = "jobs.sqlite3"):
         self.config = Config()
-        self.db = JobDB()
+        self.db = JobDB(db_path)
         self.progress_queues: dict[str, Queue] = {}
         self.latest_events: dict[str, dict] = {}
         self.active_jobs = set()
@@ -283,15 +298,57 @@ class ConversionService:
         self._manager = None
         self._dispatcher_thread = None
         self._shutdown_event = threading.Event()
+        self._start_lock = threading.Lock()
+        self._pool_broken = False
 
     def _ensure_executor(self):
-        """Lazily initialize the process pool to avoid spawn recursion."""
+        """Lazily initialize the pool; rebuild a pool after a worker died."""
+        if self._pool_broken and self._executor is not None:
+            self._executor.shutdown(wait=False, cancel_futures=True)
+            self._executor = None
         if self._executor is None:
-            self._manager = Manager()
-            self._m_queue = self._manager.Queue()
+            if self._manager is None:
+                self._manager = Manager()
+                self._m_queue = self._manager.Queue()
+                self._dispatcher_thread = threading.Thread(target=self._dispatch_events, daemon=True)
+                self._dispatcher_thread.start()
             self._executor = ProcessPoolExecutor(max_workers=self.config.MAX_CONCURRENT_JOBS)
-            self._dispatcher_thread = threading.Thread(target=self._dispatch_events, daemon=True)
-            self._dispatcher_thread.start()
+            self._pool_broken = False
+
+    def _recover_job(self, job: dict) -> tuple[str, dict]:
+        from svs_to_ometiff_gui.verified_output import reconcile_publication
+
+        if job["job_type"] == "single":
+            try:
+                result = reconcile_publication(self.db, job)
+                if result:
+                    return "complete", {**result, "recovered": True}
+            except (OSError, ValueError, KeyError):
+                logging.getLogger(__name__).exception("Could not reconcile interrupted publication")
+                return "error", {"error": "Interrupted conversion could not be verified. Existing output was preserved."}
+        return "error", {"error": "Conversion interrupted before verified completion. Retry with an unused destination if needed."}
+
+    def recover_interrupted(self):
+        """Run before the local server listens, with the server lease held."""
+        with process_lease(self.db.db_path, "worker"):
+            for job in self.db.interrupted_jobs():
+                event, data = self._recover_job(job)
+                if event == "complete":
+                    self.db.mark_job_completed(job["id"])
+                else:
+                    self.db.mark_job_error(job["id"], data["error"])
+
+    def _watch_future(self, future, request_id: str) -> None:
+        def done(completed):
+            if completed.cancelled() or self._shutdown_event.is_set():
+                return
+            error = completed.exception()
+            if error is not None:
+                if isinstance(error, BrokenProcessPool):
+                    self._pool_broken = True
+                self._m_queue.put((request_id, "worker_exit", {}))
+
+        future.add_done_callback(done)
 
     def _dispatch_events(self):
         """Background thread to read from multiprocess queue and write to DB/SSE."""
@@ -313,6 +370,14 @@ class ConversionService:
                 if request_id == "__shutdown__":
                     break
 
+                if request_id not in self.active_jobs:
+                    continue
+                if event_type == "worker_exit":
+                    try:
+                        with process_lease(self.db.db_path, "worker"):
+                            event_type, data = self._recover_job(self.db.get_job(request_id))
+                    except LeaseBusy:
+                        event_type, data = "error", {"error": "Conversion worker exited."}
                 # Update SQLite
                 if event_type == "progress":
                     pct = data.get("percent", 0.0)
@@ -341,9 +406,9 @@ class ConversionService:
     def create_job(self, job_type: str, input_path: str, output_path: str) -> str:
         """Allocate a new request_id, DB row, and progress queue."""
         request_id = str(uuid.uuid4())
+        self.db.create_job(request_id, job_type, input_path, output_path)
         self.progress_queues[request_id] = Queue()
         self.active_jobs.add(request_id)
-        self.db.create_job(request_id, job_type, input_path, output_path)
         return request_id
 
     def cleanup_job(self, request_id: str) -> None:
@@ -396,18 +461,25 @@ class ConversionService:
     # ------------------------------------------------------------------
     def start_conversion(self, job: ConversionJob) -> str:
         """Create job, spawn process, return request_id."""
-        self._ensure_executor()
-        request_id = self.create_job("single", job.input_path, job.output_path)
-        job.request_id = request_id
-        
-        # Submit to process pool
-        self._executor.submit(
-            _run_single_conversion_worker,
-            request_id,
-            job.to_converter_kwargs(),
-            self._m_queue,
-        )
-        return request_id
+        with self._start_lock:
+            if self.is_active:
+                raise JobAlreadyRunning
+            self._ensure_executor()
+            job.output_path = str(Path(job.output_path).absolute())
+            request_id = self.create_job("single", job.input_path, job.output_path)
+            job.request_id = request_id
+            self._submit(request_id, _run_single_conversion_worker,
+                         request_id, job.to_converter_kwargs(), self._m_queue, self.db.db_path)
+            return request_id
+
+    def _submit(self, request_id, worker, *args):
+        try:
+            future = self._executor.submit(worker, *args)
+        except Exception:
+            self.active_jobs.discard(request_id)
+            self.db.mark_job_error(request_id, "Could not start conversion worker.")
+            raise
+        self._watch_future(future, request_id)
 
     # ------------------------------------------------------------------
     # Batch conversion
@@ -419,29 +491,33 @@ class ConversionService:
         job_template: ConversionJob,
     ) -> str:
         """Create job, spawn batch process, return request_id."""
-        self._ensure_executor()
-        request_id = self.create_job("batch", f"{len(inputs)} files", output_dir)
+        with self._start_lock:
+            if self.is_active:
+                raise JobAlreadyRunning
+            self._ensure_executor()
+            request_id = self.create_job("batch", f"{len(inputs)} files", output_dir)
         
-        # Submit to process pool
-        # Note: We pass a simple dict to the worker because it must be pickleable
-        template_dict = {
-            "compression": job_template.compression,
-            "tile_size": job_template.tile_size,
-            "num_levels": job_template.num_levels,
-            "downsample_factor": job_template.downsample_factor,
-            "edge_mode": job_template.edge_mode,
-            "temp_dir": job_template.temp_dir,
-            "compressionargs": job_template.compressionargs,
-        }
-        self._executor.submit(
-            _run_batch_conversion_worker,
-            request_id,
-            inputs,
-            output_dir,
-            template_dict,
-            self._m_queue,
-        )
-        return request_id
+            # Submit to process pool
+            # Note: We pass a simple dict to the worker because it must be pickleable
+            template_dict = {
+                "compression": job_template.compression,
+                "tile_size": job_template.tile_size,
+                "num_levels": job_template.num_levels,
+                "downsample_factor": job_template.downsample_factor,
+                "edge_mode": job_template.edge_mode,
+                "temp_dir": job_template.temp_dir,
+                "compressionargs": job_template.compressionargs,
+            }
+            self._submit(
+                request_id,
+                _run_batch_conversion_worker,
+                request_id,
+                inputs,
+                output_dir,
+                template_dict,
+                self._m_queue,
+            )
+            return request_id
 
     # ------------------------------------------------------------------
     # Slide inspection

@@ -29,7 +29,7 @@ def test_start_conversion_submits_worker_with_expected_args() -> None:
 
     assert kwargs == {}
     assert args[0] is _run_single_conversion_worker
-    assert args[1:] == (request_id, job.to_converter_kwargs(), m_queue)
+    assert args[1:] == (request_id, job.to_converter_kwargs(), m_queue, service.db.db_path)
 
 
 def test_single_worker_sends_cleanup_warning_on_complete(monkeypatch) -> None:

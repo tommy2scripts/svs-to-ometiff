@@ -4,6 +4,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
+import stat
+import uuid
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -16,17 +20,20 @@ from svs_to_ometiff.pyramid import _next_level_shape
 from svs_to_ometiff.tile_reader import read_svs_metadata
 from svs_to_ometiff.verify import verify_ometiff
 
+from svs_to_ometiff_gui.db import JobDB
+
 
 def _check_cancelled() -> None:
     if _shutdown_event.is_set():
         raise RuntimeError("Conversion cancelled before verified output was saved.")
 
 
-def _sha256(path: Path) -> str:
+def _sha256(path: Path, *, cancellable: bool = True) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         while block := stream.read(8 * 1024 * 1024):
-            _check_cancelled()
+            if cancellable:
+                _check_cancelled()
             digest.update(block)
     return digest.hexdigest()
 
@@ -39,17 +46,92 @@ def _publish_no_clobber(source: Path, target: Path) -> None:
         os.link(source, target)
 
 
-def _identity(path: Path) -> tuple[int, int, int]:
-    stat = path.stat()
-    return stat.st_dev, stat.st_ino, stat.st_size
+def _identity(path: Path, *, directory: bool = False) -> tuple[int, int, int]:
+    info = path.lstat()
+    if getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
+        raise ValueError("Unexpected reparse point")
+    if not (stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode)):
+        raise ValueError("Unexpected file type")
+    if not info.st_ino:
+        raise ValueError("The destination filesystem does not expose file identity")
+    return info.st_dev, info.st_ino, 0 if directory else info.st_size
+
+
+def _matches(path: Path, expected, *, directory: bool = False) -> bool:
+    try:
+        return bool(expected) and list(_identity(path, directory=directory)) == list(expected)
+    except (OSError, ValueError):
+        return False
 
 
 def _unlink_if_ours(path: Path, identity: tuple[int, int, int]) -> None:
-    if path.exists() and _identity(path) == identity:
+    if _matches(path, identity):
         path.unlink()
 
 
-def convert_verified(config: ConvertConfig) -> dict:
+def _stage_path(output: Path, job_id: str) -> Path:
+    return output.parent / f".svs-gui-stage-{uuid.UUID(job_id).hex}"
+
+
+def _remove_stage(stage: Path, record: dict) -> None:
+    if _matches(stage, record.get("stage"), directory=True):
+        shutil.rmtree(stage)
+
+
+@contextmanager
+def _staging(output: Path, db: JobDB | None, job_id: str | None):
+    if db is None or job_id is None:
+        with TemporaryDirectory(prefix=".svs-gui-stage-", dir=output.parent) as tmp:
+            yield Path(tmp), {}
+        return
+    stage = _stage_path(output, job_id)
+    stage.mkdir()
+    record = {"stage": _identity(stage, directory=True)}
+    db.record_publication(job_id, record)
+    try:
+        yield stage, record
+    except Exception:
+        _remove_stage(stage, record)
+        raise
+    else:
+        _remove_stage(stage, record)
+
+
+def reconcile_publication(db: JobDB, job: dict) -> dict | None:
+    """Recover only authorized bytes; never remove a final TIFF."""
+    record = db.publication(job["id"])
+    if not record:
+        return None  # Includes old jobs without a journal; do not adopt their files.
+    output = Path(job["output_path"])
+    receipt = output.with_name(output.name + ".verification.json")
+    stage = _stage_path(output, job["id"])
+    try:
+        receipt_matches = (
+            _matches(receipt, record.get("receipt"))
+            and _sha256(receipt, cancellable=False) == record.get("receipt_sha256")
+        )
+        if receipt_matches and _matches(output, record.get("output")):
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+            digest = record["output_sha256"]
+            if (
+                data.get("job_id") == job["id"]
+                and data.get("output_name") == output.name
+                and data.get("output_sha256") == digest
+                and data.get("output_size_bytes") == record["output"][2]
+                and data.get("verification", {}).get("pass") is True
+                and _sha256(output, cancellable=False) == digest
+                and _matches(output, record["output"])
+                and _matches(receipt, record["receipt"])
+            ):
+                return {"output_sha256": digest, "verification_receipt": str(receipt)}
+        elif receipt_matches and not os.path.lexists(output):
+            _unlink_if_ours(receipt, record["receipt"])
+    finally:
+        _remove_stage(stage, record)
+    return None
+
+
+def convert_verified(config: ConvertConfig, *, db: JobDB | None = None, job_id: str | None = None) -> dict:
     """Expose the final TIFF only by no-clobber publication of verified bytes."""
     out = Path(config.output_ometiff).absolute()
     receipt = out.with_name(out.name + ".verification.json")
@@ -67,10 +149,10 @@ def convert_verified(config: ConvertConfig) -> dict:
         downsample_factor=config.downsample_factor,
         safety_factor=1.2,
     )
-    with TemporaryDirectory(prefix=".svs-gui-stage-", dir=out.parent) as tmp:
-        staged = Path(tmp) / out.name
-        pending_receipt = Path(tmp) / receipt.name
-        result = convert(replace(config, output_ometiff=str(staged), temp_dir=scratch, overwrite=False))
+    with _staging(out, db, job_id) as (stage, record):
+        staged = stage / out.name
+        pending_receipt = stage / receipt.name
+        result = convert(replace(config, output_ometiff=str(staged), temp_dir=config.temp_dir or str(stage), overwrite=False))
         _check_cancelled()
         if config.progress_logger:
             config.progress_logger("Verifying every output tile", phase="verification", percent=96.0)
@@ -105,12 +187,25 @@ def convert_verified(config: ConvertConfig) -> dict:
             "output_sha256": digest,
             "verification": report,
         }
-        pending_receipt.write_text(json.dumps(receipt_data, indent=2) + "\n", encoding="utf-8")
+        if job_id is not None:
+            receipt_data["job_id"] = job_id
+        with pending_receipt.open("x", encoding="utf-8") as stream:
+            stream.write(json.dumps(receipt_data, indent=2) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
         _check_cancelled()
         # Both targets are on the staging volume. Use a no-clobber
         # move/link, so the TIFF becomes visible with exactly the verified bytes.
         output_identity = _identity(staged)
         receipt_identity = _identity(pending_receipt)
+        if db is not None and job_id is not None:
+            record.update(
+                output=output_identity,
+                receipt=receipt_identity,
+                output_sha256=digest,
+                receipt_sha256=_sha256(pending_receipt),
+            )
+            db.record_publication(job_id, record)
         _publish_no_clobber(pending_receipt, receipt)
         published = False
         try:
