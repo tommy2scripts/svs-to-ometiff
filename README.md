@@ -299,10 +299,37 @@ reader checks, tile integrity counts, and the unresolved color question.
 - **Viewer check:** Opening and zooming a slide confirms display in that reader.
   It does not validate H&E-to-Xenium alignment. Check the transform and
   independent landmarks before making spatial measurements across images.
-- **Quantitative color:** The current decoder uses BT.601 full-range YUYV to
-  RGB; source ICC profiles are not applied or copied. Scanner color fidelity
-  and quantitative stain measurements are unvalidated. Confirm against an
-  independent native-resolution reference before using them for measurements.
+### Native Leica YUYV color (opt-in)
+
+The existing default, `legacy-full-range`, is retained for compatibility. Do not
+assume that TIFF compression tag `33007` establishes the packed layout or the
+correct color range. The tile reader also rejects a leading JPEG SOI marker,
+even at the expected packed byte length. This conservative guard also rejects
+a valid raw tile with the same two leading bytes and does not establish source
+encoding on its own. For a source independently verified to use the matching
+packed YUYV profile, select `--color-profile leica-12.4.7-yuyv`:
+
+```sh
+svs-to-ometiff input.svs output.ome.tiff --color-profile leica-12.4.7-yuyv --compression deflate
+```
+
+`ConvertConfig(color_profile="leica-12.4.7-yuyv", ...)` is the programmatic
+equivalent. This mode requires lossless output. No Leica installation is needed
+for conversion. Do not select it automatically for every `33007` source.
+ICC profiles are not applied; this mode reproduces the tested native,
+unprofiled RGB path, not a color-managed display or a clinical reference.
+
+The integer rule matched all 3,276,208,026 native pixels of one 20× H&E SVS
+against serial, 1:1 uncompressed exports from Leica Image Library 12.4.7.
+It also matched both packed-pixel phases for all 16,777,216 synthetic
+8-bit Y/U/V tuples. TIFF write/readback is a separate check. A `--deep` pass
+does not certify source color, another scanner/profile, 40× inputs, Xenium
+registration, or diagnostic use. Measure agreement on independent cases
+before expanding the supported claim. Use a new output filename when rerunning.
+
+The OME-XML writer uses the schema-default micrometres for physical X/Y sizes.
+That avoids an XML unit-entity parsing failure reproduced in Bio-Formats 8.4.
+
 
 ### Historical real-data validation cohort
 

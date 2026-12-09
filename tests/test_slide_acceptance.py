@@ -46,7 +46,7 @@ def test_slide_schema_pixels_and_pyramid(converted_slide):
         assert pixels is not None
         for axis in ("X", "Y"):
             assert float(pixels.attrib[f"PhysicalSize{axis}"]) == 0.5
-            assert pixels.attrib[f"PhysicalSize{axis}Unit"] == "\u00b5m"
+            assert f"PhysicalSize{axis}Unit" not in pixels.attrib
         np.testing.assert_array_equal(tif.pages[0].asarray(), expected_rgb_from_luma(64, 48))
 
     result = verify_ometiff(
@@ -64,7 +64,7 @@ def test_schema_rejects_the_legacy_um_unit(converted_slide):
         root = ET.fromstring(xml)
         pixels = root.find(f".//{{{OME_NAMESPACE}}}Pixels")
         assert pixels is not None
-        assert pixels.attrib["PhysicalSizeXUnit"] != "um"
+        assert "PhysicalSizeXUnit" not in pixels.attrib
         pixels.set("PhysicalSizeXUnit", "um")
     with pytest.raises(ValueError, match="PhysicalSizeXUnit"):
         validate_xml(ET.tostring(root, encoding="utf-8"))

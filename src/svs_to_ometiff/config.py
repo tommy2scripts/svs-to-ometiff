@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 from svs_to_ometiff.utils import ProgressLogger
+from svs_to_ometiff.yuyv_decoder import COLOR_PROFILES, LEGACY_COLOR_PROFILE, LEICA_COLOR_PROFILE
 
 _SUPPORTED_COMPRESSION = (None, "lzw", "zlib", "deflate", "jpeg", "jpeg2000")
 
@@ -30,6 +31,7 @@ class ConvertConfig:
     temp_dir: Optional[str] = None
     compressionargs: Optional[dict[str, Any]] = None
     overwrite: bool = False
+    color_profile: str = LEGACY_COLOR_PROFILE
 
     def __post_init__(self) -> None:
         # Normalize "none" → None before validation
@@ -66,6 +68,10 @@ class ConvertConfig:
 
     def _validate(self) -> None:
         _validate_overwrite(self.overwrite)
+        if self.color_profile not in COLOR_PROFILES:
+            raise ValueError(f"Unknown YUYV color profile: {self.color_profile!r}")
+        if self.color_profile == LEICA_COLOR_PROFILE and self.compression in {"jpeg", "jpeg2000"}:
+            raise ValueError("The Leica color profile requires a lossless TIFF compression option")
         input_path = Path(self.input_svs)
         output_path = Path(self.output_ometiff)
         if _paths_refer_to_same_file(input_path, output_path):

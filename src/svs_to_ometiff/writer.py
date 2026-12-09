@@ -33,8 +33,8 @@ def build_ome_xml(
     """
     Build OME-XML metadata string for embedding in the TIFF description tag.
 
-    Uses ASCII XML character references to encode non-ASCII values,
-    including the OME micrometre unit (``&#181;m``).
+    Uses ASCII XML character references for non-ASCII strings. X/Y units
+    default to micrometres; do not write unit attributes as XML entities because some readers misparse them.
 
     Args:
         full_width: Image width in pixels at full resolution.
@@ -90,9 +90,7 @@ def build_ome_xml(
         '            SizeC="3"\n'
         '            SizeT="1"\n'
         f'            PhysicalSizeX="{mpp}"\n'
-        '            PhysicalSizeXUnit="&#181;m"\n'
         f'            PhysicalSizeY="{mpp}"\n'
-        '            PhysicalSizeYUnit="&#181;m"\n'
         '            Interleaved="true">\n'
         '      <Channel ID="Channel:0:0" SamplesPerPixel="3"/>\n'
         '      <TiffData IFD="0" PlaneCount="1"/>\n'

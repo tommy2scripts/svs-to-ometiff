@@ -12,6 +12,8 @@ from typing import Any, Optional
 
 import click
 
+from svs_to_ometiff.yuyv_decoder import COLOR_PROFILES, LEGACY_COLOR_PROFILE
+
 from svs_to_ometiff import __version__
 from svs_to_ometiff.config import check_output_policy
 from svs_to_ometiff.converter import convert
@@ -135,6 +137,13 @@ def _parse_json_dict(_ctx: click.Context, _param: click.Parameter,
     show_default=True,
     help="Multiplier applied to estimated temp and output disk requirements.",
 )
+@click.option(
+    "--color-profile",
+    default=LEGACY_COLOR_PROFILE,
+    type=click.Choice(COLOR_PROFILES),
+    show_default=True,
+    help="Choose an explicit source YUYV color profile. Use Leica mode only on independently verified sources.",
+)
 @click.version_option(version=__version__, prog_name="svs-to-ometiff")
 def main(
     input_svs: str,
@@ -153,6 +162,7 @@ def main(
     no_preflight: bool,
     preflight_only: bool,
     disk_safety_factor: float,
+    color_profile: str,
 ) -> None:
     """
     Convert an Aperio SVS file to pyramidal OME-TIFF.
@@ -205,6 +215,7 @@ def main(
             tile_size=tile_size,
             overwrite=overwrite,
             compression=compression,
+            color_profile=color_profile,
             compressionargs=compression_args,
             num_levels=num_levels,
             downsample_factor=downsample_factor,

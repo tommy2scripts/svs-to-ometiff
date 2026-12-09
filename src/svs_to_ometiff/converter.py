@@ -18,6 +18,7 @@ from svs_to_ometiff.pyramid import build_pyramid_memmaps
 from svs_to_ometiff.pyramid import cleanup_pyramid_memmaps as _cleanup_pyramid_memmaps
 from svs_to_ometiff.tile_reader import ICC_PROFILE_WARNING, iter_svs_rgb_tiles, read_svs_metadata
 from svs_to_ometiff.utils import _log
+from svs_to_ometiff.yuyv_decoder import LEGACY_COLOR_PROFILE
 from svs_to_ometiff.writer import (
     write_pyramidal_ometiff_from_levels as write_pyramidal_ometiff,
 )
@@ -44,6 +45,7 @@ _LEGACY_CONFIG_DEFAULTS: dict[str, object] = {
     "temp_dir": None,
     "compressionargs": None,
     "overwrite": False,
+    "color_profile": LEGACY_COLOR_PROFILE,
 }
 
 
@@ -189,6 +191,7 @@ def _stage_level0_memmap(
 
     for item in iter_svs_rgb_tiles(
         config.input_svs,
+        color_profile=config.color_profile,
         progress_interval=config.tile_progress_interval if config.verbose else 0,
         progress_logger=config.progress_logger,
     ):
@@ -255,6 +258,7 @@ def convert(
 
     _log(config.verbose, config.progress_logger, f"Reading SVS: {config.input_svs}", phase="setup", percent=5.0)
     _log(config.verbose, config.progress_logger, f"Output: {config.output_ometiff}", phase="setup", percent=5.0)
+    _log(config.verbose, config.progress_logger, f"YUYV color profile: {config.color_profile}")
     _log(
         config.verbose,
         config.progress_logger,
@@ -348,6 +352,7 @@ def convert(
         output_size = Path(config.output_ometiff).stat().st_size
         result: dict[str, object] = {
             **metadata,
+            "color_profile": config.color_profile,
             "estimated_peak_ram_bytes": estimated_ram,
             "pyramid_shapes": pyramid_shapes,
             "output_path": config.output_ometiff,

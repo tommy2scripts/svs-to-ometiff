@@ -16,7 +16,7 @@ import numpy as np
 import tifffile
 
 from svs_to_ometiff.utils import ProgressLogger, _log
-from svs_to_ometiff.yuyv_decoder import yuyv_to_rgb
+from svs_to_ometiff.yuyv_decoder import LEGACY_COLOR_PROFILE, yuyv_to_rgb
 
 ICC_PROFILE_WARNING = (
     "Source page 0 contains an ICC profile. It is not applied or copied to the "
@@ -177,15 +177,21 @@ def _decode_tile_payload(
     full_tile_height: int,
     visible_width: int,
     visible_height: int,
+    color_profile: str = LEGACY_COLOR_PROFILE,
 ) -> np.ndarray:
     """Decode either full padded tile payloads or cropped edge tile payloads."""
+    # Compression 33007 is also used as an alternate JPEG code. Reject a
+    # JPEG SOI signature on the bytes passed to the decoder, even if padded
+    # to the expected raw length. A genuine YUYV/SOI collision is rejected.
+    if raw.startswith(b"\xff\xd8"):
+        raise ValueError("JPEG start-of-image marker in purported packed YUYV tile")
     full_size_bytes = full_tile_width * full_tile_height * 2
     if len(raw) == full_size_bytes:
-        return yuyv_to_rgb(raw, full_tile_width, full_tile_height)
+        return yuyv_to_rgb(raw, full_tile_width, full_tile_height, color_profile=color_profile)
 
     cropped_size_bytes = visible_width * visible_height * 2
     if len(raw) == cropped_size_bytes:
-        return yuyv_to_rgb(raw, visible_width, visible_height)
+        return yuyv_to_rgb(raw, visible_width, visible_height, color_profile=color_profile)
 
     raise ValueError(
         "Unexpected YUYV tile byte count: "
@@ -200,6 +206,7 @@ def iter_svs_rgb_tiles(
     *,
     progress_interval: int = 20,
     progress_logger: Optional[ProgressLogger] = None,
+    color_profile: str = LEGACY_COLOR_PROFILE,
 ) -> Iterator[dict[str, Any]]:
     """
     Yield decoded RGB source tiles with their placement coordinates.
@@ -247,6 +254,7 @@ def iter_svs_rgb_tiles(
                     full_tile_height=src_tile_h,
                     visible_width=x1 - x0,
                     visible_height=y1 - y0,
+                    color_profile=color_profile,
                 )
 
                 yield {
