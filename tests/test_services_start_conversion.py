@@ -1,7 +1,7 @@
 from unittest.mock import MagicMock
 
 from svs_to_ometiff_gui.models import ConversionJob
-from svs_to_ometiff_gui import services
+from svs_to_ometiff_gui import verified_output
 from svs_to_ometiff_gui.services import ConversionService, _run_single_conversion_worker
 
 
@@ -40,15 +40,22 @@ def test_single_worker_sends_cleanup_warning_on_complete(monkeypatch) -> None:
             events.append(event)
 
     monkeypatch.setattr(
-        services,
-        "convert",
-        lambda **_kwargs: {"cleanup_warning": "cleanup failed: C:\\tmp\\svs"},
+        verified_output,
+        "convert_verified",
+        lambda config: {
+            "cleanup_warning": "cleanup warning",
+            "output_sha256": "abcd",
+            "verification_receipt": "out.verification.json",
+        },
     )
-
-    _run_single_conversion_worker("req-1", {"input_svs": "in", "output_ometiff": "out"}, FakeQueue())
-
+    job = ConversionJob(input_path="in.svs", output_path="out.ome.tiff")
+    _run_single_conversion_worker("req-1", job.to_converter_kwargs(), FakeQueue())
     assert events[-1] == (
         "req-1",
         "complete",
-        {"cleanup_warning": "cleanup failed: C:\\tmp\\svs"},
+        {
+            "cleanup_warning": "cleanup warning",
+            "output_sha256": "abcd",
+            "verification_receipt": "out.verification.json",
+        },
     )

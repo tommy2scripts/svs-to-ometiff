@@ -154,12 +154,24 @@ def _run_single_conversion_worker(request_id: str, kwargs: dict, m_queue):
     _install_worker_signal_handlers()
 
     def progress_callback(message: str, **cb_kwargs):
+        if cb_kwargs.get("phase") == "complete":
+            message = "Staged TIFF written; verification pending."
         event = build_progress_event(message, **cb_kwargs)
+        if event.get("percent") is not None:
+            event["percent"] = min(float(event["percent"]), 96.0)
         m_queue.put((request_id, "progress", event))
 
+    from svs_to_ometiff.config import ConvertConfig
+    from svs_to_ometiff_gui.verified_output import convert_verified
+
     try:
-        result = convert(**kwargs, progress_logger=progress_callback)
-        complete_data = {}
+        options = {**kwargs, "progress_logger": progress_callback}
+        options["input_svs"] = options.pop("config_or_input_svs")
+        result = convert_verified(ConvertConfig(**options))
+        complete_data = {
+            "output_sha256": result["output_sha256"],
+            "verification_receipt": result["verification_receipt"],
+        }
         cleanup_warning = result.get("cleanup_warning")
         if cleanup_warning:
             complete_data["cleanup_warning"] = cleanup_warning

@@ -184,6 +184,7 @@ def _build_conversion_job(
         edge_mode=edge_mode,
         temp_dir=temp_dir,
         compressionargs=compressionargs,
+        color_profile=body.get("color_profile", ConvertConfig.color_profile),
     )
 
     return ConversionJob.from_convert_config(config)

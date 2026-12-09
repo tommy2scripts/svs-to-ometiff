@@ -232,6 +232,7 @@
       if (!inp) return;
       payload = {
         input_path: inp,
+        color_profile: $("colorProfile").value,
         output_path: outputPath.value.trim() || undefined,
       };
     } else {
@@ -318,6 +319,10 @@
       try {
         const d = JSON.parse(e.data || '{}');
         cleanupWarning = d.cleanup_warning || null;
+        if (d.verification_receipt) {
+          addLog('Verified TIFF SHA-256: ' + d.output_sha256);
+          addLog('Verification receipt: ' + d.verification_receipt);
+        }
       } catch(_) {}
       es.close(); setProgress(100);
       progressContent.classList.add('hidden'); idlePlaceholder.classList.add('hidden');

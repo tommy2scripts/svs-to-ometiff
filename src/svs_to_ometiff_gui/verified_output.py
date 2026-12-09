@@ -1,0 +1,122 @@
+"""Publish a single local GUI conversion only after verification."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from dataclasses import replace
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from svs_to_ometiff import __version__
+from svs_to_ometiff.config import ConvertConfig, check_output_policy
+from svs_to_ometiff.converter import _shutdown_event, convert
+from svs_to_ometiff.preflight import check_preflight
+from svs_to_ometiff.tile_reader import read_svs_metadata
+from svs_to_ometiff.verify import verify_ometiff
+
+
+def _check_cancelled() -> None:
+    if _shutdown_event.is_set():
+        raise RuntimeError("Conversion cancelled before verified output was saved.")
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        while block := stream.read(8 * 1024 * 1024):
+            _check_cancelled()
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _publish_no_clobber(source: Path, target: Path) -> None:
+    if os.name == "nt":
+        # Windows rename fails rather than replacing an existing path.
+        os.rename(source, target)
+    else:
+        os.link(source, target)
+
+
+def _identity(path: Path) -> tuple[int, int, int]:
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_size
+
+
+def _unlink_if_ours(path: Path, identity: tuple[int, int, int]) -> None:
+    if path.exists() and _identity(path) == identity:
+        path.unlink()
+
+
+def convert_verified(config: ConvertConfig) -> dict:
+    """Expose the final TIFF only by no-clobber publication of verified bytes."""
+    out = Path(config.output_ometiff).absolute()
+    receipt = out.with_name(out.name + ".verification.json")
+    check_output_policy(str(out), overwrite=False)
+    check_output_policy(str(receipt), overwrite=False)
+    _check_cancelled()
+    meta = read_svs_metadata(config.input_svs)
+    scratch = config.temp_dir or str(out.parent)
+    check_preflight(
+        width=int(meta["width"]),
+        height=int(meta["height"]),
+        output_path=out,
+        temp_dir=scratch,
+        num_levels=config.num_levels,
+        downsample_factor=config.downsample_factor,
+        safety_factor=1.2,
+    )
+    with TemporaryDirectory(prefix=".svs-gui-stage-", dir=out.parent) as tmp:
+        staged = Path(tmp) / out.name
+        pending_receipt = Path(tmp) / receipt.name
+        result = convert(replace(config, output_ometiff=str(staged), temp_dir=scratch, overwrite=False))
+        _check_cancelled()
+        if config.progress_logger:
+            config.progress_logger("Verifying every output tile", phase="verification", percent=96.0)
+        report = verify_ometiff(
+            str(staged),
+            min_levels=config.num_levels,
+            expected_tile_size=config.tile_size,
+            source_path=config.input_svs,
+            deep=True,
+        )
+        _check_cancelled()
+        if not report.get("pass") or len(report.get("levels", [])) != config.num_levels:
+            raise ValueError("Staged TIFF did not pass verification: " + "; ".join(report.get("errors", [])))
+        digest = _sha256(staged)
+        size = staged.stat().st_size
+        receipt_data = {
+            "converter_version": __version__,
+            "color_profile": config.color_profile,
+            "settings": {k: v for k, v in config.to_dict().items() if k not in {"input_svs", "output_ometiff", "temp_dir"}},
+            "output_name": out.name,
+            "output_size_bytes": size,
+            "output_sha256": digest,
+            "verification": report,
+        }
+        pending_receipt.write_text(json.dumps(receipt_data, indent=2) + "\n", encoding="utf-8")
+        _check_cancelled()
+        # Both targets are on the staging volume. Use a no-clobber
+        # move/link, so the TIFF becomes visible with exactly the verified bytes.
+        output_identity = _identity(staged)
+        receipt_identity = _identity(pending_receipt)
+        _publish_no_clobber(pending_receipt, receipt)
+        published = False
+        try:
+            _check_cancelled()
+            _publish_no_clobber(staged, out)
+            published = True
+            if _identity(out) != output_identity:
+                raise RuntimeError("Published TIFF differs from the verified staged file.")
+            _check_cancelled()
+        except Exception:
+            if published:
+                _unlink_if_ours(out, output_identity)
+            _unlink_if_ours(receipt, receipt_identity)
+            raise
+    return {
+        **result,
+        "output_path": str(out),
+        "output_sha256": digest,
+        "verification_receipt": str(receipt),
+    }
