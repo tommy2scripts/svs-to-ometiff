@@ -64,18 +64,19 @@ class TestConversionServiceShutdown:
         mock_executor.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
 
     def test_shutdown_unblocks_sse_queues(self):
-        """shutdown() puts an error event into every active progress queue."""
-        from queue import Queue
+        """Shutdown broadcasts a terminal error to each progress listener."""
+        from svs_to_ometiff_gui.progress import ProgressStream
         from svs_to_ometiff_gui.services import ConversionService
 
         svc = ConversionService()
-        q1, q2 = Queue(), Queue()
-        svc.progress_queues = {"rid-1": q1, "rid-2": q2}
+        first, second = ProgressStream(), ProgressStream()
+        svc.progress_streams = {"rid-1": first, "rid-2": second}
+        listeners = (first.listen(), first.listen(), second.listen())
 
         svc.shutdown(timeout_seconds=1)
 
-        for q in (q1, q2):
-            event_type, data = q.get_nowait()
+        for listener in listeners:
+            _, event_type, data = next(listener)
             assert event_type == "error"
             assert "shutting down" in data["error"].lower()
 

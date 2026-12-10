@@ -5,19 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Added
-- Verify staged single-slide GUI conversions before saving a local TIFF and
-  its checksum receipt. Allow explicit Leica YUYV selection for verified inputs.
-
 ## [0.7.1] - Pending release
 
 ### Added
 - Offline OME 2016-06 schema and end-to-end synthetic slide acceptance tests.
 - De-identified Drylab slide validation case study and evidence figures.
+- Verify staged single-slide GUI conversions before saving a local TIFF and
+  its checksum receipt. Allow explicit Leica YUYV selection for verified inputs.
 
 ### Fixed
+- Reconnecting and simultaneous GUI listeners receive the same terminal conversion status.
+- Windows folder opening uses the completed job's saved destination.
+- A staging cleanup failure no longer marks an otherwise verified output as failed.
+- Rebuild the worker pool if it breaks while idle before accepting another job.
 - Single-file and batch routes refuse to overwrite an existing destination
   unless explicitly requested. The final file is published without a race
   between checking and claiming its destination.

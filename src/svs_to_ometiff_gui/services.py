@@ -14,7 +14,7 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import Manager
 from pathlib import Path
-from queue import Empty, Queue
+from queue import Empty
 from typing import Optional
 
 from svs_to_ometiff.batch_plan import (
@@ -27,6 +27,7 @@ from svs_to_ometiff.inspect import inspect_svs
 from svs_to_ometiff_gui.config import Config
 from svs_to_ometiff_gui.db import JobDB, LeaseBusy, process_lease
 from svs_to_ometiff_gui.models import ConversionJob
+from svs_to_ometiff_gui.progress import ProgressStream
 
 # ---------------------------------------------------------------------------
 # Progress estimation
@@ -289,8 +290,7 @@ class ConversionService:
     def __init__(self, db_path: str = "jobs.sqlite3"):
         self.config = Config()
         self.db = JobDB(db_path)
-        self.progress_queues: dict[str, Queue] = {}
-        self.latest_events: dict[str, dict] = {}
+        self.progress_streams: dict[str, ProgressStream] = {}
         self.active_jobs = set()
         
         self._executor = None
@@ -392,10 +392,13 @@ class ConversionService:
                     self.db.mark_job_error(request_id, data.get("error", "Unknown error"))
                     self.active_jobs.discard(request_id)
 
-                # Update memory for SSE
-                self.latest_events[request_id] = {"type": event_type, "data": data}
-                if request_id in self.progress_queues:
-                    self.progress_queues[request_id].put((event_type, data))
+                # Persist terminal state before removing the stream. Existing
+                # readers retain their reference; new readers can use SQLite.
+                stream = self.progress_streams.get(request_id)
+                if stream is not None:
+                    stream.publish(event_type, data)
+                    if event_type in {"complete", "error"}:
+                        self.progress_streams.pop(request_id, None)
             except Exception:
                 logging.getLogger(__name__).exception("Failed to dispatch/update job progress")
 
@@ -407,14 +410,9 @@ class ConversionService:
         """Allocate a new request_id, DB row, and progress queue."""
         request_id = str(uuid.uuid4())
         self.db.create_job(request_id, job_type, input_path, output_path)
-        self.progress_queues[request_id] = Queue()
+        self.progress_streams[request_id] = ProgressStream()
         self.active_jobs.add(request_id)
         return request_id
-
-    def cleanup_job(self, request_id: str) -> None:
-        """Remove a finished job's in-memory queue (DB history remains)."""
-        self.progress_queues.pop(request_id, None)
-        self.latest_events.pop(request_id, None)
 
     def _terminate_worker_processes(
         self,
@@ -474,10 +472,23 @@ class ConversionService:
 
     def _submit(self, request_id, worker, *args):
         try:
-            future = self._executor.submit(worker, *args)
-        except Exception:
+            try:
+                future = self._executor.submit(worker, *args)
+            except BrokenProcessPool:
+                # A submit-time rejection means this work was not queued.
+                # Retry once on a fresh pool, never after a running job fails.
+                self._pool_broken = True
+                self._ensure_executor()
+                future = self._executor.submit(worker, *args)
+        except Exception as exc:
+            if isinstance(exc, BrokenProcessPool):
+                self._pool_broken = True
             self.active_jobs.discard(request_id)
-            self.db.mark_job_error(request_id, "Could not start conversion worker.")
+            message = "Could not start conversion worker."
+            self.db.mark_job_error(request_id, message)
+            stream = self.progress_streams.pop(request_id, None)
+            if stream is not None:
+                stream.publish("error", {"error": message})
             raise
         self._watch_future(future, request_id)
 
@@ -542,13 +553,11 @@ class ConversionService:
             self._executor.shutdown(wait=False, cancel_futures=True)
             self._executor = None
 
-        # Unblock SSE progress readers with a shutdown error event
-        shutdown_error = {"error": "Server shutting down — conversion cancelled"}
-        for rid, queue in list(self.progress_queues.items()):
-            try:
-                queue.put_nowait(("error", shutdown_error))
-            except Exception:
-                pass
+        # Broadcast shutdown to every listener; no request consumes it.
+        shutdown_error = {"error": "Server shutting down - conversion cancelled"}
+        for stream in list(self.progress_streams.values()):
+            stream.publish("error", shutdown_error)
+        self.progress_streams.clear()
 
         # Unblock the dispatch thread with a sentinel
         if self._m_queue is not None:
