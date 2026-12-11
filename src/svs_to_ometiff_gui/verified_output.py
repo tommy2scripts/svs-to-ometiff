@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import stat
@@ -10,7 +11,6 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from svs_to_ometiff import __version__
 from svs_to_ometiff.config import ConvertConfig, check_output_policy
@@ -78,23 +78,33 @@ def _remove_stage(stage: Path, record: dict) -> None:
         shutil.rmtree(stage)
 
 
+def _cleanup_stage(stage: Path, record: dict) -> str | None:
+    """Cleanup is best effort, not part of the verified publication decision."""
+    try:
+        _remove_stage(stage, record)
+    except OSError as exc:
+        warning = f"Could not remove temporary staging directory {stage.name}: {exc}"
+        logging.getLogger(__name__).warning("%s", warning)
+        return warning
+    return None
+
+
 @contextmanager
 def _staging(output: Path, db: JobDB | None, job_id: str | None):
-    if db is None or job_id is None:
-        with TemporaryDirectory(prefix=".svs-gui-stage-", dir=output.parent) as tmp:
-            yield Path(tmp), {}
-        return
-    stage = _stage_path(output, job_id)
-    stage.mkdir()
+    stage = _stage_path(output, job_id if db is not None and job_id is not None else str(uuid.uuid4()))
+    stage.mkdir(mode=0o700)
     record = {"stage": _identity(stage, directory=True)}
-    db.record_publication(job_id, record)
     try:
+        if db is not None and job_id is not None:
+            db.record_publication(job_id, record)
         yield stage, record
     except Exception:
-        _remove_stage(stage, record)
+        _cleanup_stage(stage, record)
         raise
     else:
-        _remove_stage(stage, record)
+        warning = _cleanup_stage(stage, record)
+        if warning:
+            record["cleanup_warning"] = warning
 
 
 def reconcile_publication(db: JobDB, job: dict) -> dict | None:
@@ -105,6 +115,7 @@ def reconcile_publication(db: JobDB, job: dict) -> dict | None:
     output = Path(job["output_path"])
     receipt = output.with_name(output.name + ".verification.json")
     stage = _stage_path(output, job["id"])
+    result = None
     try:
         receipt_matches = (
             _matches(receipt, record.get("receipt"))
@@ -123,12 +134,14 @@ def reconcile_publication(db: JobDB, job: dict) -> dict | None:
                 and _matches(output, record["output"])
                 and _matches(receipt, record["receipt"])
             ):
-                return {"output_sha256": digest, "verification_receipt": str(receipt)}
+                result = {"output_sha256": digest, "verification_receipt": str(receipt)}
         elif receipt_matches and not os.path.lexists(output):
             _unlink_if_ours(receipt, record["receipt"])
     finally:
-        _remove_stage(stage, record)
-    return None
+        warning = _cleanup_stage(stage, record)
+    if warning and result is not None:
+        result["cleanup_warning"] = warning
+    return result
 
 
 def convert_verified(config: ConvertConfig, *, db: JobDB | None = None, job_id: str | None = None) -> dict:
@@ -220,6 +233,8 @@ def convert_verified(config: ConvertConfig, *, db: JobDB | None = None, job_id: 
                 _unlink_if_ours(out, output_identity)
             _unlink_if_ours(receipt, receipt_identity)
             raise
+    if record.get("cleanup_warning"):
+        result["cleanup_warning"] = "; ".join(filter(None, (result.get("cleanup_warning"), record["cleanup_warning"])))
     return {
         **result,
         "output_path": str(out),

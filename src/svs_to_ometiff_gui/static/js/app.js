@@ -12,6 +12,7 @@
   const slideInfo = $('slideInfo'), slideInfoGrid = $('slideInfoGrid');
   const convertibleBadge = $('convertibleBadge');
   const CIRC = 2 * Math.PI * 60; // stroke-dasharray
+  let completedRequestId = null;
   let currentRequestId = null, inspectTimer = null, inspectAbort = null;
 
   function escapeHTML(str) {
@@ -264,6 +265,7 @@
       temp_dir: $('tempDir').value.trim() || undefined,
     });
 
+    completedRequestId = null;
     convertBtn.disabled = true; convertBtn.textContent = 'Converting…';
     completionBox.classList.remove('visible'); errorBox.classList.remove('visible');
     const completionText = completionBox.querySelector('span');
@@ -341,6 +343,7 @@
         if (completionText) completionText.textContent = '✓ Conversion complete with cleanup warning';
         addLog('⚠ ' + cleanupWarning);
       }
+      completedRequestId = rid;
       completionBox.classList.add('visible');
       addLog('✓ Conversion complete');
       convertBtn.textContent = 'Convert'; convertBtn.disabled = false;
@@ -363,14 +366,22 @@
     });
   }
 
-  // Open folder
-  openFolderBtn.addEventListener('click', () => {
-    let out = '';
-    if (mode === 'single') out = outputPath.value.trim();
-    else out = batchOutputDir.value.trim() || batchInputs.value.split('\n')[0].trim();
-    if (!out) return;
-    let dir = out.substring(0, out.lastIndexOf('/')); if (!dir) dir = '.';
-    fetch('/open_folder', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path:dir}) }).catch(()=>{});
+  // Ask the server for the completed job's actual destination.
+  openFolderBtn.addEventListener('click', async () => {
+    if (!completedRequestId) return;
+    try {
+      const r = await fetch('/open_folder', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({request_id: completedRequestId}),
+      });
+      if (!r.ok) {
+        const data = await r.json();
+        throw new Error(data.error || 'Could not open the output folder');
+      }
+    } catch (err) {
+      errorBox.textContent = err.message;
+      errorBox.classList.add('visible');
+    }
   });
 
   // Read the last single-slide job again after the local server restarts.

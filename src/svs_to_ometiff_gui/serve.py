@@ -345,8 +345,8 @@ def handle_convert_batch():
 @app.route("/progress/<request_id>")
 def stream_progress(request_id: str):
     service = app.config["CONVERSION_SERVICE"]
-    queue = service.progress_queues.get(request_id)
-    if queue is None:
+    stream = service.progress_streams.get(request_id)
+    if stream is None:
         job = service.db.get_job(request_id)
         if job is None or job["status"] not in {"completed", "error"}:
             return jsonify({"error": "Invalid request_id"}), 404
@@ -362,35 +362,18 @@ def stream_progress(request_id: str):
         return Response(f"event: {event}\ndata: {json.dumps(data)}\n\n",
                         mimetype="text/event-stream", headers={"Cache-Control": "no-cache"})
 
-    def generate():
-        # Replay latest event on SSE reconnect
-        latest = app.config["CONVERSION_SERVICE"].latest_events.get(request_id)
-        if latest:
-            event_type = latest["type"]
-            data = latest["data"]
-            if event_type == "complete":
-                yield f"event: complete\ndata: {json.dumps(data)}\n\n"
-                return
-            elif event_type == "error":
-                yield f"event: error\ndata: {json.dumps(data)}\n\n"
-                return
-            else:
-                yield f"event: progress\ndata: {json.dumps(data)}\n\n"
+    try:
+        after = max(0, int(request.headers.get("Last-Event-ID", "0")))
+    except ValueError:
+        after = 0
 
-        try:
-            while True:
-                event_type, data = queue.get()
-                if event_type == "progress":
-                    yield f"event: progress\ndata: {json.dumps(data)}\n\n"
-                elif event_type == "complete":
-                    yield f"event: complete\ndata: {json.dumps(data)}\n\n"
-                    break
-                elif event_type == "error":
-                    yield f"event: error\ndata: {json.dumps(data)}\n\n"
-                    break
-        finally:
-            if request_id not in service.active_jobs:
-                service.cleanup_job(request_id)
+    def generate():
+        for event in stream.listen(after):
+            if event is None:
+                yield ": keepalive\n\n"
+                continue
+            sequence, kind, data = event
+            yield f"id: {sequence}\nevent: {kind}\ndata: {json.dumps(data)}\n\n"
 
     return Response(
         generate(),
@@ -427,20 +410,32 @@ def handle_browse_files():
 
 @app.route("/open_folder", methods=["POST"])
 def handle_open_folder():
-    body = request.get_json(force=True)
-    folder_path = body.get("path", "").strip()
-    if not folder_path or not Path(folder_path).is_dir():
-        return jsonify({"error": "Invalid folder path"}), 400
+    body = request.get_json(silent=True)
+    request_id = body.get("request_id") if isinstance(body, dict) else None
+    if not isinstance(request_id, str) or not request_id:
+        return jsonify({"error": "A completed job is required."}), 400
+
+    job = app.config["CONVERSION_SERVICE"].db.get_job(request_id)
+    if job is None:
+        return jsonify({"error": "Job not found."}), 404
+    if job["status"] != "completed":
+        return jsonify({"error": "That conversion did not complete."}), 409
+
+    output = Path(job["output_path"]).absolute()
+    directory = output.parent if job["job_type"] == "single" else output
+    if not directory.is_dir():
+        return jsonify({"error": "The output folder is no longer available."}), 404
+    folder_path = str(directory)
 
     # Securely open folder without shell execution
     try:
         if sys.platform == "darwin":
-            subprocess.run(["open", "--", folder_path], check=False)
+            subprocess.run(["open", "--", folder_path], check=True)
         elif sys.platform == "win32":
             # explorer does not support --, but path validation prevents flag injection
             subprocess.run(["explorer", folder_path], check=False)
         else:
-            subprocess.run(["xdg-open", "--", folder_path], check=False)
+            subprocess.run(["xdg-open", "--", folder_path], check=True)
     except Exception:  # noqa: BLE001
         logger.exception("Failed to open folder")
         return jsonify({"error": "Failed to open folder"}), 500
