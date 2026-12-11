@@ -1,5 +1,12 @@
 # Drylab slide validation
 
+Two different outputs were tested. The six-level **prototype** below established
+structure and reader behavior, not native RGB fidelity. The later **eight-level
+output** with the opt-in Leica profile matched all 24 independent native RGB
+reference regions. See the [evidence by artifact and replay instructions](leica-yuyv-validation.md).
+
+## Earlier six-level prototype
+
 This case study summarizes reported Drylab results for **one de-identified
 H&E whole-slide image**. The real slide, labels, and crop pixels are not part of
 this repository. The figures below are derived from aggregate measurements, not
@@ -24,7 +31,9 @@ range assumptions to a separately rendered embedded thumbnail. The reported
 mean absolute RGB error was 13.95 (full-range) versus 3.96 (limited-range), on
 the 0–255 channel scale. The thumbnail has a different rendering and
 downsampling history. The experiment did not establish which decoder reproduces
-the vendor's native-resolution colors. The repository keeps BT.601 full-range.
+the vendor's native-resolution colors. The public converter still defaults to the
+legacy full-range profile; the later native-reference result applies only to its
+explicit Leica profile on the tested source.
 Quantitative stain measurements, tissue segmentation, and H&E-to-Xenium
 registration are unvalidated.
 
@@ -52,7 +61,7 @@ svs-to-ometiff-verify output.ome.tiff --source input.svs --min-levels 6 --deep -
 Adjust the minimum to the expected pyramid. Record the input/output hashes,
 converter commit and settings, observed level count, and per-level tile
 counts privately. In each intended reader, record its version and reopen
-a small crop at each level, without saving an alignment. For a future color
+a small crop at each level, without saving an alignment. For an independent color
 study, use matching lossless native-resolution vendor-viewer crops, lock the
 viewer color settings, and test held-out slides before proposing a default
 change. Do not commit source slides, histology crops, labels, or raw scanner

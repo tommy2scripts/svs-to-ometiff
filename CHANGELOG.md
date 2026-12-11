@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.7.1] - Pending release
 
 ### Added
+- Standalone offline, level-0 RGB region comparison against native vendor exports.
+  Document which Drylab and Leica checks apply to the decoder versus the final TIFF.
 - Offline OME 2016-06 schema and end-to-end synthetic slide acceptance tests.
 - De-identified Drylab slide validation case study and evidence figures.
 - Verify staged single-slide GUI conversions before saving a local TIFF and

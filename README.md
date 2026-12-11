@@ -27,7 +27,7 @@ svs-to-ometiff slide.svs slide.ome.tiff --num-levels 6 --compression zlib
 svs-to-ometiff-verify slide.ome.tiff --min-levels 6
 ```
 
-### Development checkout (unreleased 0.7.0)
+### Development checkout
 
 For batch conversion, disk preflight, or GUI use, install the intended checkout.
 Pin the exact revision in reproducible workflows. The commands below use
@@ -287,8 +287,9 @@ if info["convertible"]:
 
 See the [validation matrix](docs/validation_matrix.md) and
 [release checklist](docs/release_checklist.md) for evidence and release gates. See the
-[Drylab slide case study](docs/drylab-slide-validation.md) for reported
-reader checks, tile integrity counts, and the unresolved color question.
+[Drylab slide case study](docs/drylab-slide-validation.md) for
+the historical six-level prototype. For the later eight-level output, see the
+[Leica/Drylab pixel evidence and instructions for checking your own export](docs/leica-yuyv-validation.md).
 
 - **Input scope:** Standalone Aperio SVS with the observed raw YUYV encoding
   (TIFF compression tag `33007`). Inspect each file; the scanner model alone
@@ -321,7 +322,12 @@ unprofiled RGB path, not a color-managed display or a clinical reference.
 
 The integer rule matched all 3,276,208,026 native pixels of one 20× H&E SVS
 against serial, 1:1 uncompressed exports from Leica Image Library 12.4.7.
-It also matched both packed-pixel phases for all 16,777,216 synthetic
+The finished eight-level Drylab download matched all 24 independent Leica
+reference regions (125,348,250 level-0 region pixels, counting regions as
+tested). Separately, the entire finished level 0 matched an independent
+implementation of the decoding rule. Only the 24 regions were compared
+directly from that TIFF to the vendor reference.
+The decoder also matched both packed-pixel phases for all 16,777,216 synthetic
 8-bit Y/U/V tuples. TIFF write/readback is a separate check. A `--deep` pass
 does not certify source color, another scanner/profile, 40× inputs, Xenium
 registration, or diagnostic use. Measure agreement on independent cases

@@ -84,9 +84,10 @@ svs-to-ometiff-verify test_slide.ome.tiff --source test_slide.svs --min-levels 6
 - Open and zoom the output at overview and tissue detail in the intended viewer.
   Record the reader version, slide type, and whether a transform was saved.
 - State explicitly in release notes: deep decoding confirms readability, not
-  source RGB equality; the decoder uses BT.601 full-range YUYV conversion and
-  does not apply or preserve a source ICC profile. Quantitative stain color is
-  unvalidated without a native-resolution independent reference.
+  source RGB equality. Record whether the legacy full-range default or explicit
+  Leica profile was used. Neither applies a source ICC profile. For the latter
+  profile, repeat the [native-reference RGB comparison](leica-yuyv-validation.md)
+  before extending the claim to another acquisition.
 - Do not claim H&E-to-Xenium registration accuracy without independent paired
   landmark checks. Keep restricted validation slides and crops out of the repo.
 
