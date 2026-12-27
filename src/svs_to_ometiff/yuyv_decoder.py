@@ -72,8 +72,7 @@ def yuyv_to_rgb(
     # Interpret as flat uint8 array
     arr = np.frombuffer(raw_bytes, dtype=np.uint8)
 
-    n_pixels = tile_width * tile_height
-    n_pairs = n_pixels // 2
+    n_pairs = (tile_width * tile_height) // 2
 
     # Reshape to (N/2, 4) where each row is [Y0, U, Y1, V]
     yuyv = arr.reshape(n_pairs, 4)
@@ -87,26 +86,27 @@ def yuyv_to_rgb(
     Y1 = yuyv[:, 2].astype(np.float32)
     V = yuyv[:, 3].astype(np.float32)
 
-    # Apply BT.601 full-range YCbCr -> RGB to each pixel
-    def _convert(y: np.ndarray, cb: np.ndarray, cr: np.ndarray) -> np.ndarray:
-        """BT.601 full-range YCbCr -> RGB for a single pixel."""
-        rgb_float = np.stack(
-            [
-                y + 1.402 * (cr - 128.0),
-                y - 0.344136 * (cb - 128.0) - 0.714136 * (cr - 128.0),
-                y + 1.772 * (cb - 128.0),
-            ],
-            axis=1,
-        )
-        return np.clip(rgb_float, 0, 255).astype(np.uint8)
+    # BT.601 full-range YCbCr -> RGB. Both pixels of a pair share the same
+    # chroma, so compute the chroma terms once per pair (identical float32
+    # arithmetic to evaluating each pixel separately) and write channels
+    # straight into the preallocated uint8 output. Clipping before the
+    # implicit float -> uint8 cast keeps the cast a plain truncation of an
+    # in-range value, exactly as clip(...).astype(np.uint8) did.
+    cb = U - 128.0
+    cr = V - 128.0
+    r_term = 1.402 * cr
+    g_term = -0.344136 * cb - 0.714136 * cr
+    b_term = 1.772 * cb
 
-    rgb0 = _convert(Y0, U, V)  # First pixel of each pair
-    rgb1 = _convert(Y1, U, V)  # Second pixel of each pair
-
-    # Interleave: [pixel0, pixel1, pixel0, pixel1, ...]
-    rgb = np.empty((n_pixels, 3), dtype=np.uint8)
-    rgb[0::2] = rgb0
-    rgb[1::2] = rgb1
+    # (n_pairs, 2, 3): [:, 0, :] is the first pixel of each pair, [:, 1, :]
+    # the second, so the reshape below interleaves them correctly.
+    rgb = np.empty((n_pairs, 2, 3), dtype=np.uint8)
+    rgb[:, 0, 0] = np.clip(Y0 + r_term, 0, 255)
+    rgb[:, 0, 1] = np.clip(Y0 + g_term, 0, 255)
+    rgb[:, 0, 2] = np.clip(Y0 + b_term, 0, 255)
+    rgb[:, 1, 0] = np.clip(Y1 + r_term, 0, 255)
+    rgb[:, 1, 1] = np.clip(Y1 + g_term, 0, 255)
+    rgb[:, 1, 2] = np.clip(Y1 + b_term, 0, 255)
 
     return rgb.reshape(tile_height, tile_width, 3)
 
